@@ -23,41 +23,9 @@
 #define NUM_MENU (NUM_TRACKS + 1)
 #define NUM_CP 3
 
-// ---------------------------------------------------------------- Police (Rubik, licence OFL : assets/fonts/OFL.txt)
-static const unsigned char FONT_BODY_TTF[] = {
-#embed "assets/fonts/Rubik-SemiBold.ttf"
-};
-static const unsigned char FONT_TITLE_TTF[] = {
-#embed "assets/fonts/Rubik-ExtraBold.ttf"
-};
-static Font fontS, fontL, fontT; // texte petit, texte grand, titres
-static bool fontsOk = false;
-static Font LoadGameFont(const unsigned char *data, int size, int px) {
-    int cps[256], nc = 0;
-    for (int c = 32; c < 127; c++) cps[nc++] = c;
-    for (int c = 160; c <= 255; c++) cps[nc++] = c;           // accents (é, è, à, ç, ô...)
-    const int extra[] = { 0x152, 0x153, 0x2019, 0x2026, 0x2013, 0x2014, 0x20AC, 0x2022 };
-    for (int i = 0; i < (int)(sizeof extra / sizeof extra[0]); i++) cps[nc++] = extra[i];
-    Font f = LoadFontFromMemory(".ttf", data, size, px, cps, nc);
-    GenTextureMipmaps(&f.texture);
-    SetTextureFilter(f.texture, TEXTURE_FILTER_TRILINEAR);
-    return f;
-}
-static void LoadGameFonts(void) {
-    fontS = LoadGameFont(FONT_BODY_TTF, (int)sizeof FONT_BODY_TTF, 34);
-    fontL = LoadGameFont(FONT_BODY_TTF, (int)sizeof FONT_BODY_TTF, 80);
-    fontT = LoadGameFont(FONT_TITLE_TTF, (int)sizeof FONT_TITLE_TTF, 128);
-    fontsOk = true;
-}
-static Font FontFor(int size) { return size >= 44 ? fontT : size >= 26 ? fontL : fontS; }
-static void DrawTextF(const char *t, int x, int y, int size, Color c) {
-    if (!fontsOk) { DrawText(t, x, y, size, c); return; }
-    DrawTextEx(FontFor(size), t, (Vector2){ (float)x, (float)y }, (float)size, size * 0.03f, c);
-}
-static int MeasureTextF(const char *t, int size) {
-    if (!fontsOk) return MeasureText(t, size);
-    return (int)MeasureTextEx(FontFor(size), t, (float)size, size * 0.03f).x;
-}
+// ---------------------------------------------------------------- Texte (police par défaut de raylib)
+static void DrawTextF(const char *t, int x, int y, int size, Color c) { DrawText(t, x, y, size, c); }
+static int MeasureTextF(const char *t, int size) { return MeasureText(t, size); }
 
 // ---------------------------------------------------------------- RNG
 static unsigned int rngState = 1;
@@ -2849,6 +2817,18 @@ static void RenderDemos(void) {
         EndTextureMode();
     }
 }
+// texte sur plusieurs lignes dans une largeur donnée
+static void DrawTextWrap(const char *t, int x, int y, int size, int maxw, Color c) {
+    char line[256] = "", buf[256]; snprintf(buf, sizeof buf, "%s", t);
+    int ly = y;
+    for (char *w = strtok(buf, " "); w; w = strtok(NULL, " ")) {
+        char test[256]; snprintf(test, sizeof test, "%s%s%s", line, line[0] ? " " : "", w);
+        if (line[0] && MeasureTextF(test, size) > maxw) { DrawTextF(line, x, ly, size, c); ly += size + 4; snprintf(line, sizeof line, "%s", w); }
+        else snprintf(line, sizeof line, "%s", test);
+    }
+    if (line[0]) DrawTextF(line, x, ly, size, c);
+}
+
 static void DrawTricksScreen(void) {
     int W = GetScreenWidth(), Hh = GetScreenHeight();
     DrawRectangle(0, 0, W, Hh, (Color){ 8, 16, 34, 200 });
@@ -2867,7 +2847,7 @@ static void DrawTricksScreen(void) {
         }
         DrawTextF(DEMOS[i].name, x + 2, y + DEMO_H + 8, 24, WHITE);
         DrawKeySeq(DEMOS[i].keys, x + 2, y + DEMO_H + 38, 28, true);
-        DrawTextF(DEMOS[i].desc, x + 2, y + DEMO_H + 72, 15, (Color){ 190, 205, 230, 255 });
+        DrawTextWrap(DEMOS[i].desc, x + 2, y + DEMO_H + 68, 10, cw - 4, (Color){ 190, 205, 230, 255 });
     }
     const char *tip = "À l'atterrissage : aligne la planche avec la pente (Z / S en l'air). Atterrir en pleine rotation = chute.";
     DrawTextCS(tip, W / 2, Hh - 80, 18, (Color){ 255, 210, 110, 255 });
@@ -2917,7 +2897,6 @@ int main(int argc, char **argv) {
         "out vec4 finalColor;\n"
         "void main(){ float d=length(fragPos-viewPos); float f=1.0-exp(-pow(d*fogDensity,2.0));\n"
         "  finalColor=vec4(mix(fragColor.rgb,fogColor,clamp(f,0.0,1.0)),fragColor.a); }\n";
-    LoadGameFonts();
     LoadRider();
     {   // icône de la fenêtre (sous Windows, l'icône vient aussi de la ressource du .exe)
         static const unsigned char ICON_PNG[] = {
