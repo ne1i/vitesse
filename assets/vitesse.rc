@@ -1,0 +1,2 @@
+// Icône du jeu : GLFW cherche la ressource nommée GLFW_ICON pour l'icône de fenêtre, et l'explorateur Windows affiche la première icône du .exe.
+GLFW_ICON ICON "icon.ico"

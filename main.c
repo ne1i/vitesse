@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "rider_model.h"   // personnage modélisé dans Blender (tools/rider_blender.py)
 
 #define MAX_SAMPLES 6000
 #define MAX_OBJS 1024
@@ -21,6 +22,42 @@
 #define TRAINING NUM_TRACKS      // index menu du mode entraînement
 #define NUM_MENU (NUM_TRACKS + 1)
 #define NUM_CP 3
+
+// ---------------------------------------------------------------- Police (Rubik, licence OFL : assets/fonts/OFL.txt)
+static const unsigned char FONT_BODY_TTF[] = {
+#embed "assets/fonts/Rubik-SemiBold.ttf"
+};
+static const unsigned char FONT_TITLE_TTF[] = {
+#embed "assets/fonts/Rubik-ExtraBold.ttf"
+};
+static Font fontS, fontL, fontT; // texte petit, texte grand, titres
+static bool fontsOk = false;
+static Font LoadGameFont(const unsigned char *data, int size, int px) {
+    int cps[256], nc = 0;
+    for (int c = 32; c < 127; c++) cps[nc++] = c;
+    for (int c = 160; c <= 255; c++) cps[nc++] = c;           // accents (é, è, à, ç, ô...)
+    const int extra[] = { 0x152, 0x153, 0x2019, 0x2026, 0x2013, 0x2014, 0x20AC, 0x2022 };
+    for (int i = 0; i < (int)(sizeof extra / sizeof extra[0]); i++) cps[nc++] = extra[i];
+    Font f = LoadFontFromMemory(".ttf", data, size, px, cps, nc);
+    GenTextureMipmaps(&f.texture);
+    SetTextureFilter(f.texture, TEXTURE_FILTER_TRILINEAR);
+    return f;
+}
+static void LoadGameFonts(void) {
+    fontS = LoadGameFont(FONT_BODY_TTF, (int)sizeof FONT_BODY_TTF, 34);
+    fontL = LoadGameFont(FONT_BODY_TTF, (int)sizeof FONT_BODY_TTF, 80);
+    fontT = LoadGameFont(FONT_TITLE_TTF, (int)sizeof FONT_TITLE_TTF, 128);
+    fontsOk = true;
+}
+static Font FontFor(int size) { return size >= 44 ? fontT : size >= 26 ? fontL : fontS; }
+static void DrawTextF(const char *t, int x, int y, int size, Color c) {
+    if (!fontsOk) { DrawText(t, x, y, size, c); return; }
+    DrawTextEx(FontFor(size), t, (Vector2){ (float)x, (float)y }, (float)size, size * 0.03f, c);
+}
+static int MeasureTextF(const char *t, int size) {
+    if (!fontsOk) return MeasureText(t, size);
+    return (int)MeasureTextEx(FontFor(size), t, (float)size, size * 0.03f).x;
+}
 
 // ---------------------------------------------------------------- RNG
 static unsigned int rngState = 1;
@@ -672,6 +709,7 @@ typedef struct {
     float takeoffPitch, pitchHold;
     float driftTime; int driftDir;
     float fallT, lastSafeS;   // chute dans le vide en cours (s), dernier s où l'on touchait le sol
+    float squash, squashV, animT, airK, tuckK, boostK; bool animPrevAir; // animation (ressorts, transitions)
     // tricks
     int tq[4], tqDir[4], tqn;            // file d'actions (0 = spin 180, 1 = flip)
     int tCur, tCurDir; float tT, tDur; bool tActive, unitOpen;
@@ -822,6 +860,7 @@ static int FirstObj(float s) {
     return lo;
 }
 
+static void AnimUpdate(Player *p, float dt); // animation du personnage (défini plus bas)
 static bool gCamSnap = false; // la caméra doit se replacer d'un coup (reprise après chute)
 static int gFalls = 0;
 static void StartFall(Player *p) {
@@ -842,6 +881,7 @@ static void Respawn(Player *p) {
 }
 
 static void StepPlayer(Player *p, Input in, float dt) {
+    AnimUpdate(p, dt);
     if (p->fallT > 0) { // chute dans le vide : on continue de tomber, puis reprise
         p->fallT += dt;
         p->vy -= GRAV * dt; p->y += p->vy * dt;
@@ -911,6 +951,7 @@ static void StepPlayer(Player *p, Input in, float dt) {
         if (in.upPressed && !stick) { // ollie
             p->air = true; p->airTime = 0; p->vh = vh * 0.97f; p->vy = vyPrev + 7.5f; p->y += p->vy * dt;
             p->pitch = -th; p->zLock = true; p->takeoffPitch = p->pitch; TrickResetAir(p);
+            p->squashV -= 2.0f; // extension de l'ollie
             LandBurst(p, 10);
         } else {
             float yb = p->y + vyPrev * dt - 0.5f * GRAV * dt * dt;
@@ -970,6 +1011,8 @@ static void StepPlayer(Player *p, Input in, float dt) {
         if ((HasGround(hn) && p->y <= hn) || reStick) { // atterrissage
             float tl = S_at(p->s).theta;
             float vAlong = p->vh * cosf(tl) - p->vy * sinf(tl);
+            float impact = -(p->vh * sinf(tl) + p->vy * cosf(tl));       // vitesse d'enfoncement dans la pente
+            p->squashV += Clamp(impact * 0.07f, 0, 3.2f);                // les genoux amortissent
             p->v = fmaxf(vAlong, 3);
             // atterrir de travers : dérapage, perte de vitesse (sans changer brusquement de cap)
             float side = fabsf(sinf(p->a));
@@ -1201,14 +1244,115 @@ static void WindCallback(void *buf, unsigned int frames) {
 }
 
 // ---------------------------------------------------------------- Drawing
-typedef struct { float crouch, grabBlend; int grab; bool tuck; float spin, flip; bool flipDiag; } Pose;
+typedef struct {
+    float crouch, grabBlend; int grab; bool tuck; float spin, flip; bool flipDiag;
+    float squash, t, speed, steer, airK, tuckK, boostK;
+} Pose;
 
 static Vector3 V3(float x, float y, float z) { return (Vector3){ x, y, z }; }
-static void Limb(Vector3 a, Vector3 b, float r, Color c) { DrawCylinderEx(a, b, r, r * 0.85f, 6, c); }
 
-// personnage de profil sur la planche (planche selon Z, rider face à +X)
-static void DrawRider(Vector3 pos, float psi, float pitch, float lean, Pose ps, Color jacket, Color board, Color helmet, bool wires) {
-    Color pants = { 40, 50, 80, jacket.a }, glove = { 30, 30, 35, jacket.a }, skin = { 240, 200, 170, jacket.a };
+// ---- maillages du personnage et shader (éclairage + brouillard + motif du jean)
+static Mesh riderMesh[RP_COUNT];
+static Material riderMat;
+static Shader riderShader;
+static bool riderOk = false;
+static int locRView, locRFogC, locRFogD;
+static void LoadRider(void) {
+    const char *vs =
+        "#version 330\n"
+        "in vec3 vertexPosition; in vec3 vertexNormal; in vec2 vertexTexCoord; in vec4 vertexColor;\n"
+        "uniform mat4 mvp; uniform mat4 matModel; uniform mat4 matNormal;\n"
+        "out vec3 wPos; out vec3 wNrm; out vec4 col; out vec2 uv;\n"
+        "void main(){ wPos=(matModel*vec4(vertexPosition,1.0)).xyz; wNrm=(matNormal*vec4(vertexNormal,0.0)).xyz;\n"
+        "  col=vertexColor; uv=vertexTexCoord; gl_Position=mvp*vec4(vertexPosition,1.0); }\n";
+    const char *fs =
+        "#version 330\n"
+        "in vec3 wPos; in vec3 wNrm; in vec4 col; in vec2 uv;\n"
+        "uniform vec4 colDiffuse; uniform vec3 viewPos; uniform vec3 fogColor; uniform float fogDensity;\n"
+        "out vec4 finalColor;\n"
+        "void main(){\n"
+        "  vec3 c = col.rgb;\n"
+        "  if (col.a < 0.99) { // jean : losanges verts cernés de noir sur fond jaune\n"
+        "    vec2 f = abs(fract(uv) - 0.5); float d = f.x + f.y; float w = fwidth(d) * 1.2;\n"
+        "    vec3 jaune = vec3(0.98, 0.80, 0.13), vert = vec3(0.12, 0.58, 0.27), noir = vec3(0.04);\n"
+        "    c = mix(vert, noir, smoothstep(0.34 - w, 0.34 + w, d));\n"
+        "    c = mix(c, jaune, smoothstep(0.42 - w, 0.42 + w, d));\n"
+        "  }\n"
+        "  vec3 n = normalize(wNrm); if (!gl_FrontFacing) n = -n;\n"
+        "  vec3 L = normalize(vec3(0.35, 0.85, 0.45));\n"
+        "  float l = 0.42 + 0.58 * max(dot(n, L), 0.0) + 0.10 * max(n.y, 0.0);\n"
+        "  vec3 v = normalize(viewPos - wPos);\n"
+        "  float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.22;\n"
+        "  vec3 lit = c * l * colDiffuse.rgb + rim;\n"
+        "  float dist = length(wPos - viewPos); float fo = 1.0 - exp(-pow(dist * fogDensity, 2.0));\n"
+        "  finalColor = vec4(mix(lit, fogColor, clamp(fo, 0.0, 1.0)), colDiffuse.a);\n"
+        "}\n";
+    riderShader = LoadShaderFromMemory(vs, fs);
+    locRView = GetShaderLocation(riderShader, "viewPos");
+    locRFogC = GetShaderLocation(riderShader, "fogColor");
+    locRFogD = GetShaderLocation(riderShader, "fogDensity");
+    for (int i = 0; i < RP_COUNT; i++) {
+        const RiderPartData *d = &RIDER_PARTS[i];
+        Mesh m = { 0 };
+        m.vertexCount = d->nv; m.triangleCount = d->ni / 3;
+        m.vertices = MemAlloc(d->nv * 3 * sizeof(float)); m.normals = MemAlloc(d->nv * 3 * sizeof(float));
+        m.texcoords = MemAlloc(d->nv * 2 * sizeof(float)); m.colors = MemAlloc(d->nv * 4);
+        m.indices = MemAlloc(d->ni * sizeof(unsigned short));
+        for (int k = 0; k < d->nv; k++) {
+            memcpy(&m.vertices[k * 3], &d->v[k * 8], 3 * sizeof(float));
+            memcpy(&m.normals[k * 3], &d->v[k * 8 + 3], 3 * sizeof(float));
+            memcpy(&m.texcoords[k * 2], &d->v[k * 8 + 6], 2 * sizeof(float));
+        }
+        memcpy(m.colors, d->c, d->nv * 4);
+        memcpy(m.indices, d->idx, d->ni * sizeof(unsigned short));
+        UploadMesh(&m, false);
+        riderMesh[i] = m;
+    }
+    riderMat = LoadMaterialDefault();
+    riderMat.shader = riderShader;
+    riderOk = true;
+}
+static void SetRiderFog(Vector3 fogC, float den) {
+    if (!riderOk) return;
+    SetShaderValue(riderShader, locRFogC, &fogC, SHADER_UNIFORM_VEC3);
+    SetShaderValue(riderShader, locRFogD, &den, SHADER_UNIFORM_FLOAT);
+}
+
+// os : de a vers b, l'axe x du membre orienté vers "hint" ; rest = longueur modélisée ; bulge = gonflement radial
+static Matrix MBone(Vector3 a, Vector3 b, Vector3 hint, float rest, float bulge) {
+    Vector3 y = Vector3Subtract(b, a);
+    float len = Vector3Length(y);
+    if (len < 1e-4f) { y = V3(0, 1, 0); len = rest; } else y = Vector3Scale(y, 1.0f / len);
+    Vector3 x = Vector3Subtract(hint, Vector3Scale(y, Vector3DotProduct(hint, y)));
+    if (Vector3Length(x) < 1e-3f) x = fabsf(y.x) < 0.9f ? V3(1, 0, 0) : V3(0, 0, 1), x = Vector3Subtract(x, Vector3Scale(y, Vector3DotProduct(x, y)));
+    x = Vector3Normalize(x);
+    Vector3 z = Vector3CrossProduct(x, y);
+    float sy = len / rest;
+    Matrix m = { 0 };
+    m.m0 = x.x * bulge; m.m1 = x.y * bulge; m.m2 = x.z * bulge;
+    m.m4 = y.x * sy;    m.m5 = y.y * sy;    m.m6 = y.z * sy;
+    m.m8 = z.x * bulge; m.m9 = z.y * bulge; m.m10 = z.z * bulge;
+    m.m12 = a.x; m.m13 = a.y; m.m14 = a.z; m.m15 = 1;
+    return m;
+}
+static Matrix MAt(Vector3 p, float yaw) { return MatrixMultiply(MatrixRotateY(yaw), MatrixTranslate(p.x, p.y, p.z)); }
+// cinématique inverse à deux segments : position du coude / genou
+static Vector3 IK2(Vector3 a, Vector3 c, float l1, float l2, Vector3 hint) {
+    Vector3 d = Vector3Subtract(c, a);
+    float L = Clamp(Vector3Length(d), 0.05f, l1 + l2 - 1e-3f);
+    Vector3 dn = Vector3Normalize(d);
+    float x = (L * L + l1 * l1 - l2 * l2) / (2 * L), h = sqrtf(fmaxf(l1 * l1 - x * x, 0));
+    Vector3 hn = Vector3Normalize(Vector3Subtract(hint, Vector3Scale(dn, Vector3DotProduct(hint, dn))));
+    return Vector3Add(Vector3Add(a, Vector3Scale(dn, x)), Vector3Scale(hn, h));
+}
+static void DrawPart(int part, Matrix m, Color tint) {
+    riderMat.maps[MATERIAL_MAP_DIFFUSE].color = tint;
+    DrawMesh(riderMesh[part], riderMat, m);
+}
+
+// personnage de profil sur la planche (planche selon Z, rider face à +X, nez de la planche vers +Z)
+static void DrawRider(Vector3 pos, float psi, float pitch, float lean, Pose ps, Color tint) {
+    if (!riderOk) return;
     rlPushMatrix();
     rlTranslatef(pos.x, pos.y, pos.z);
     rlRotatef(psi / DEG, 0, 1, 0);
@@ -1220,40 +1364,83 @@ static void DrawRider(Vector3 pos, float psi, float pitch, float lean, Pose ps, 
     if (ps.flip != 0) { if (ps.flipDiag) rlRotatef(-ps.flip, 0.7071f, 0, 0.7071f); else rlRotatef(-ps.flip, 1, 0, 0); }
     rlTranslatef(0, -0.8f, 0);
 
-    DrawCube(V3(0, 0.06f, 0), 0.45f, 0.08f, 1.8f, board);
-    if (wires) DrawCubeWires(V3(0, 0.06f, 0), 0.45f, 0.08f, 1.8f, BLACK);
-    float c = ps.crouch;
-    float hipY = 0.95f - 0.42f * c;
-    Vector3 fF = V3(0, 0.12f, 0.28f), fB = V3(0, 0.12f, -0.28f);
-    Vector3 hF = V3(-0.03f, hipY, 0.11f), hB = V3(-0.03f, hipY, -0.11f);
-    float kx = 0.12f + 0.25f * c;
-    Vector3 kF = V3(kx, (fF.y + hipY) * 0.5f, 0.22f), kB = V3(kx, (fB.y + hipY) * 0.5f, -0.22f);
-    Limb(fF, kF, 0.075f, pants); Limb(kF, hF, 0.085f, pants);
-    Limb(fB, kB, 0.075f, pants); Limb(kB, hB, 0.085f, pants);
-    // torse
-    Vector3 hip = V3(-0.03f, hipY, 0);
-    Vector3 chest = V3(0.04f + 0.22f * c, hipY + 0.55f - 0.08f * c, 0);
-    Limb(hip, chest, 0.17f, jacket);
-    // tête
-    Vector3 head = Vector3Add(chest, V3(0.05f, 0.24f, 0));
-    DrawSphereEx(head, 0.14f, 6, 8, helmet);
-    DrawSphereEx(Vector3Add(head, V3(0.11f, -0.02f, 0)), 0.06f, 4, 6, skin);
+    float g = ps.grabBlend, tk = ps.tuckK;
+    float c = Clamp(ps.crouch + ps.squash, -0.2f, 1.25f);
+    float hipY = 1.00f - 0.30f * c - 0.30f * g;
+    Vector3 pel = V3(-0.04f - 0.05f * c - 0.04f * g, hipY, 0);
+    DrawPart(RP_BOARD, MatrixIdentity(), tint);
+    // jambes : pieds fixés aux fixations, genoux vers l'avant ; le jean flotte avec la vitesse
+    float flut = 0.028f * Clamp(ps.speed / 60.0f, 0, 1.6f) + 0.035f * ps.airK;
+    for (int s = 0; s < 2; s++) {
+        float zs = s == 0 ? 1.0f : -1.0f;
+        Vector3 ank = V3(0.0f, 0.17f, 0.25f * zs);
+        Vector3 hp = Vector3Add(pel, V3(0, 0, 0.10f * zs));
+        Vector3 kn = IK2(hp, ank, RIG_THIGH, RIG_SHIN, V3(1, 0, 0.25f));
+        DrawPart(RP_SHOE, MAt(ank, zs > 0 ? -0.22f : 0.12f), tint);
+        float w1 = 1 + flut * sinf(ps.t * 23 + s * 1.7f), w2 = 1 + flut * 0.8f * sinf(ps.t * 19 + s * 2.9f + 1);
+        DrawPart(RP_SHIN, MBone(ank, kn, V3(1, 0, 0), RIG_SHIN, w1), tint);
+        DrawPart(RP_THIGH, MBone(kn, hp, V3(1, 0, 0), RIG_THIGH, w2), tint);
+    }
+    // bassin et torse : penché en avant selon la flexion, épaules ouvertes vers le nez
+    float bend = 0.18f + 0.42f * c + 0.45f * tk + 0.95f * g;
+    Vector3 tdir = V3(sinf(bend), cosf(bend), 0);
+    Vector3 thint = V3(cosf(0.35f), 0, sinf(0.35f));
+    Vector3 pup = Vector3Normalize(Vector3Lerp(V3(0, 1, 0), tdir, 0.35f));
+    DrawPart(RP_PELVIS, MBone(pel, Vector3Add(pel, Vector3Scale(pup, 0.2f)), V3(1, 0, 0), 0.2f, 1), tint);
+    Vector3 neck = Vector3Add(pel, Vector3Scale(tdir, RIG_TORSO));
+    DrawPart(RP_TORSO, MBone(pel, neck, thint, RIG_TORSO, 1), tint);
+    Vector3 tx = Vector3Normalize(Vector3Subtract(thint, Vector3Scale(tdir, Vector3DotProduct(thint, tdir))));
+    Vector3 tz = Vector3CrossProduct(tx, tdir);
+    // tête : reste à peu près droite, regarde vers le nez de la planche (la pente)
+    float headYaw = -0.85f - 0.15f * ps.steer, headPitch = -0.12f - 0.25f * (bend - 0.3f);
+    Matrix mh = MatrixMultiply(MatrixMultiply(MatrixRotateZ(headPitch), MatrixRotateY(headYaw)), MatrixTranslate(neck.x, neck.y, neck.z));
+    DrawPart(RP_HEAD, mh, tint);
     // bras
-    Vector3 sF = Vector3Add(chest, V3(0, -0.02f, 0.2f)), sB = Vector3Add(chest, V3(0, -0.02f, -0.2f));
-    Vector3 idleF = ps.tuck ? Vector3Add(sF, V3(0.38f, -0.2f, -0.05f)) : Vector3Add(sF, V3(0.18f, -0.32f, 0.32f));
-    Vector3 idleB = ps.tuck ? Vector3Add(sB, V3(0.38f, -0.2f, 0.05f)) : Vector3Add(sB, V3(0.08f, -0.36f, -0.34f));
-    // cibles de grab sur la carre (toe edge = +X)
-    Vector3 gF = idleF, gB = idleB;
-    if (ps.grab == 1) gF = V3(0.24f, 0.12f, 0.1f);                                  // Mute : main avant
-    if (ps.grab == 2) gB = V3(0.24f, 0.12f, -0.02f);                                // Indy : main arrière
-    if (ps.grab == 3) { gF = V3(0.24f, 0.12f, 0.14f); gB = V3(0.24f, 0.12f, -0.1f); } // Truck Driver
-    Vector3 handF = Vector3Lerp(idleF, gF, ps.grabBlend), handB = Vector3Lerp(idleB, gB, ps.grabBlend);
-    Vector3 eF = Vector3Add(Vector3Lerp(sF, handF, 0.5f), V3(0.06f, -0.06f, 0.04f));
-    Vector3 eB = Vector3Add(Vector3Lerp(sB, handB, 0.5f), V3(0.06f, -0.06f, -0.04f));
-    Limb(sF, eF, 0.06f, jacket); Limb(eF, handF, 0.055f, jacket);
-    Limb(sB, eB, 0.06f, jacket); Limb(eB, handB, 0.055f, jacket);
-    DrawCube(handF, 0.1f, 0.1f, 0.1f, glove); DrawCube(handB, 0.1f, 0.1f, 0.1f, glove);
+    Vector3 chest = Vector3Add(pel, Vector3Scale(tdir, RIG_TORSO - 0.10f));
+    float sway = sinf(ps.t * 2.1f) * 0.02f;
+    for (int s = 0; s < 2; s++) {
+        float zs = s == 0 ? 1.0f : -1.0f;
+        Vector3 sh = Vector3Add(chest, Vector3Scale(tz, 0.19f * zs));
+        Vector3 ride = s == 0 ? V3(0.16f, -0.34f + 0.06f * ps.steer, 0.20f) : V3(0.06f, -0.36f - 0.06f * ps.steer, -0.18f);
+        Vector3 air = V3(0.05f, -0.08f, 0.42f * zs);
+        Vector3 tuck = V3(0.34f, -0.30f, -0.06f * zs);
+        Vector3 boost = V3(-0.24f, -0.30f, 0.10f * zs);
+        Vector3 off = Vector3Lerp(ride, air, ps.airK);
+        off = Vector3Lerp(off, tuck, tk * (1 - ps.airK));
+        off = Vector3Lerp(off, boost, ps.boostK * (1 - ps.airK) * (1 - tk));
+        off.y += sway * zs; off.z += sway;
+        Vector3 hand = Vector3Add(sh, off);
+        // grabs : la main va chercher la carre côté orteils
+        Vector3 gt = hand; bool uses = false;
+        if (ps.grab == 1 && s == 0) { gt = V3(0.15f, 0.11f, 0.09f); uses = true; }       // Mute : main avant
+        if (ps.grab == 2 && s == 1) { gt = V3(0.15f, 0.11f, -0.05f); uses = true; }      // Indy : main arrière
+        if (ps.grab == 3) { gt = s == 0 ? V3(0.15f, 0.11f, 0.16f) : V3(0.15f, 0.11f, -0.12f); uses = true; }
+        if (uses) hand = Vector3Lerp(hand, gt, g);
+        Vector3 el = IK2(sh, hand, RIG_UPPERARM, RIG_FOREARM, V3(-0.4f, -1, 0.7f * zs));
+        Vector3 fd = Vector3Normalize(Vector3Subtract(hand, el));
+        Vector3 wr = Vector3Add(el, Vector3Scale(fd, RIG_FOREARM));
+        DrawPart(RP_UPPERARM, MBone(sh, el, V3(1, 0, 0), RIG_UPPERARM, 1), tint);
+        DrawPart(RP_FOREARM, MBone(el, wr, V3(1, 0, 0), RIG_FOREARM, 1), tint);
+        DrawPart(RP_HAND, MBone(wr, Vector3Add(wr, Vector3Scale(fd, 0.1f)), V3(0, 0, zs), 0.1f, 1), tint);
+    }
     rlPopMatrix();
+}
+
+// lissage des transitions d'animation + ressort des genoux (atterrissage, ollie)
+static void AnimUpdate(Player *p, float dt) {
+    p->animT += dt;
+    bool air = p->air && p->airTime > 0.1f;
+    p->airK += ((air ? 1.0f : 0.0f) - p->airK) * fminf(1, dt * 7);
+    p->tuckK += ((p->tuck ? 1.0f : 0.0f) - p->tuckK) * fminf(1, dt * 9);
+    p->boostK += ((p->boosting ? 1.0f : 0.0f) - p->boostK) * fminf(1, dt * 7);
+    float sa = -110.0f * p->squash - 15.0f * p->squashV;
+    p->squashV += sa * dt; p->squash += p->squashV * dt;
+    p->squash = Clamp(p->squash, -0.25f, 0.6f);
+}
+static Pose PlayerPose(const Player *p) {
+    Pose ps = { p->crouch, p->grabBlend, p->grabVis, p->tuck, p->spinVis, p->flipVis, p->flipDiag,
+                p->squash, p->animT, PlayerSpeed(p), p->steer, p->airK, p->tuckK, p->boostK };
+    return ps;
 }
 
 static void Quad3(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color col) {
@@ -1412,9 +1599,8 @@ static void DrawWorld(float sView, const Player *p, bool drawPlayer, bool drawGh
     // joueur
     if (p && drawPlayer) {
         Sample sm = S_at(p->s);
-        Color body = p->boosting ? (Color){ 0, 200, 255, 255 } : (Color){ 255, 110, 20, 255 };
-        Pose ps = { p->crouch, p->grabBlend, p->grabVis, p->tuck, p->spinVis, p->flipVis, p->flipDiag };
-        DrawRider(PlayerPos(p), sm.psi - p->a, p->pitch, p->lean, ps, body, (Color){ 30, 30, 40, 255 }, (Color){ 250, 220, 60, 255 }, true);
+        Color tint = p->boosting ? (Color){ 215, 245, 255, 255 } : WHITE;
+        DrawRider(PlayerPos(p), sm.psi - p->a, p->pitch, p->lean, PlayerPose(p), tint);
         // ombre
         float gy = GroundY(p->s, p->x);
         float hA = p->y - gy;
@@ -1428,15 +1614,15 @@ static void DrawWorld(float sView, const Player *p, bool drawPlayer, bool drawGh
         GFrame g;
         if (GhostAt(ghostT, &g)) {
             Sample sm = S_at(g.s);
-            Pose ps = { 0.3f, 0, 0, false, 0, 0, false };
-            DrawRider(TPos(g.s, g.x, g.y), sm.psi - g.a, g.pitch, 0, ps, (Color){ 120, 200, 255, 90 }, (Color){ 60, 80, 120, 90 }, (Color){ 200, 230, 255, 90 }, false);
+            Pose ps = { 0.3f, 0, 0, false, 0, 0, false, 0, 0, 0, 0, 0, 0, 0 };
+            DrawRider(TPos(g.s, g.x, g.y), sm.psi - g.a, g.pitch, 0, ps, (Color){ 130, 200, 255, 95 });
         }
     }
     EndShaderMode();
 }
 
 // ---------------------------------------------------------------- Game state
-enum { ST_MENU, ST_COUNT, ST_RUN, ST_FINISH, ST_REPLAYS, ST_VIEW };
+enum { ST_MENU, ST_COUNT, ST_RUN, ST_FINISH, ST_REPLAYS, ST_VIEW, ST_TRICKS };
 static int state = ST_MENU;
 static int curTrack = 0, loadedTrack = -1;
 static float runTime = 0, countT = 0, finishTime = 0, menuS = 0, menuTime = 0;
@@ -1475,6 +1661,7 @@ static void LoadTrack(int i) {
     if (IsWindowReady()) {
         SetShaderValue(fogShader, locFogColor, &fc, SHADER_UNIFORM_VEC3);
         SetShaderValue(fogShader, locFogDensity, &fd, SHADER_UNIFORM_FLOAT);
+        SetRiderFog(fc, fd);
     }
 }
 
@@ -1529,14 +1716,14 @@ static const char *FmtTime(float t) {
 }
 
 static void DrawTextC(const char *t, int cx, int y, int size, Color c) {
-    DrawText(t, cx - MeasureText(t, size) / 2, y, size, c);
+    DrawTextF(t, cx - MeasureTextF(t, size) / 2, y, size, c);
 }
 static void DrawTextShadow(const char *t, int x, int y, int size, Color c) {
-    DrawText(t, x + 2, y + 2, size, (Color){ 0, 0, 0, 120 });
-    DrawText(t, x, y, size, c);
+    DrawTextF(t, x + 2, y + 2, size, (Color){ 0, 0, 0, 120 });
+    DrawTextF(t, x, y, size, c);
 }
 static void DrawTextCS(const char *t, int cx, int y, int size, Color c) {
-    DrawTextShadow(t, cx - MeasureText(t, size) / 2, y, size, c);
+    DrawTextShadow(t, cx - MeasureTextF(t, size) / 2, y, size, c);
 }
 
 // prédiction du point d'atterrissage (pente)
@@ -1669,7 +1856,7 @@ static void DrawPopups(void) {
         float a = Clamp(q->life / 0.3f, 0, 1);
         float k = 1 - q->life / q->max;
         int size = (int)(46 - i * 6 + (k < 0.1f ? (0.1f - k) * 200 : 0));
-        while (size > 14 && MeasureText(q->text, size) > W - 40) size -= 2;
+        while (size > 14 && MeasureTextF(q->text, size) > W - 40) size -= 2;
         Color c = q->col; c.a = (unsigned char)(255 * a);
         DrawTextCS(q->text, W / 2, (int)(Hh * 0.22f + i * 46 - k * 20), size, c);
     }
@@ -1681,7 +1868,7 @@ static void DrawHUD(void) {
     // vitesse
     const char *st = TextFormat("%d", (int)(spd * 3.6f));
     Color sc = P.boosting ? (Color){ 0, 230, 255, 255 } : (spd * 3.6f > 250 ? (Color){ 255, 220, 60, 255 } : WHITE);
-    int sw = MeasureText(st, 80);
+    int sw = MeasureTextF(st, 80);
     DrawTextShadow(st, 28, Hh - 140, 80, sc);
     DrawTextShadow("km/h", 28 + sw + 10, Hh - 100, 30, WHITE);
     // jauge de boost
@@ -1694,9 +1881,9 @@ static void DrawHUD(void) {
     if (P.drift) {
         bool charging = !P.boosting && P.driftTime > 0.35f;
         const char *dt_ = charging ? "DRIFT - CHARGE" : "DRIFT";
-        DrawTextShadow(dt_, bx + bw - MeasureText(dt_, 18), by - 22, 18, charging ? (Color){ 255, 200, 60, 255 } : (Color){ 200, 180, 140, 255 });
+        DrawTextShadow(dt_, bx + bw - MeasureTextF(dt_, 18), by - 22, 18, charging ? (Color){ 255, 200, 60, 255 } : (Color){ 200, 180, 140, 255 });
     }
-    else if (P.tuck) DrawTextShadow("AERO + COLLE", bx + bw - MeasureText("AERO + COLLE", 18), by - 22, 18, (Color){ 150, 255, 150, 255 });
+    else if (P.tuck) DrawTextShadow("AERO + COLLE", bx + bw - MeasureTextF("AERO + COLLE", 18), by - 22, 18, (Color){ 150, 255, 150, 255 });
     if (curTrack == TRAINING) {
         int x = 18, y = 16, lh = 24;
         DrawRectangle(x - 8, y - 6, 470, 12 * lh + 14, (Color){ 0, 0, 0, 130 });
@@ -1751,7 +1938,7 @@ static void DrawHUD(void) {
         char cn[160]; ComboName(&P, cn, sizeof cn);
         float sc = ComboScore(&P);
         if (cn[0]) {
-            int sz = 30; while (sz > 14 && MeasureText(cn, sz) > W - 60) sz -= 2;
+            int sz = 30; while (sz > 14 && MeasureTextF(cn, sz) > W - 60) sz -= 2;
             DrawTextCS(cn, W / 2, 62, sz, (Color){ 255, 150, 255, 255 });
             float b = ComboBonus(sc);
             const char *t = b > 0 ? TextFormat("%d pts   +%d%% a l'atterrissage", (int)sc, (int)(b * 100 + 0.5f)) : TextFormat("%d pts   (gros combo = vitesse)", (int)sc);
@@ -1786,46 +1973,75 @@ static void DrawHUD(void) {
     }
 }
 
+// touche dessinée façon clavier ; renvoie sa largeur
+static int DrawKey(const char *label, int x, int y, int h) {
+    int fs = h * 52 / 100;
+    int w = MeasureTextF(label, fs) + h * 6 / 10;
+    if (w < h) w = h;
+    DrawRectangleRounded((Rectangle){ (float)x, (float)y + 3, (float)w, (float)h }, 0.25f, 6, (Color){ 120, 130, 150, 255 });
+    DrawRectangleRounded((Rectangle){ (float)x, (float)y, (float)w, (float)h }, 0.25f, 6, (Color){ 244, 246, 250, 255 });
+    DrawTextF(label, x + (w - MeasureTextF(label, fs)) / 2, y + (h - fs) / 2 - 1, fs, (Color){ 28, 32, 44, 255 });
+    return w;
+}
+// suite de touches : "K K", "H + J", "K > L" ; renvoie la largeur
+static int DrawKeySeq(const char *seq, int x, int y, int h, bool draw) {
+    char buf[64]; snprintf(buf, sizeof buf, "%s", seq);
+    int cx = x;
+    for (char *tok = strtok(buf, " "); tok; tok = strtok(NULL, " ")) {
+        if (!strcmp(tok, "+") || !strcmp(tok, ">")) {
+            const char *sep = tok[0] == '>' ? "puis" : "+";
+            int fs = h * 45 / 100;
+            if (draw) DrawTextF(sep, cx + 4, y + (h - fs) / 2, fs, (Color){ 220, 230, 250, 255 });
+            cx += MeasureTextF(sep, fs) + 10;
+        } else {
+            int w = draw ? DrawKey(tok, cx, y, h) : (int)fmaxf(h, MeasureTextF(tok, h * 52 / 100) + h * 6 / 10);
+            cx += w + 6;
+        }
+    }
+    return cx - x;
+}
+
 static void DrawMenu(void) {
     int W = GetScreenWidth(), Hh = GetScreenHeight();
-    DrawRectangle(0, 0, W, Hh, (Color){ 10, 20, 40, 110 });
-    DrawTextCS("VITESSE", W / 2, 60, 100, WHITE);
-    DrawTextCS("Choix de la piste : Q / D    -    Lancer : ENTREE ou ESPACE    -    Replays : TAB", W / 2, 175, 20, (Color){ 200, 220, 255, 255 });
+    DrawRectangleGradientV(0, 0, W, Hh, (Color){ 8, 16, 34, 170 }, (Color){ 8, 16, 34, 90 });
+    DrawTextCS("VITESSE", W / 2, 28, 96, WHITE);
+    DrawTextCS("Choisis ta piste avec Q / D", W / 2, 132, 22, (Color){ 210, 225, 255, 255 });
     for (int i = 0; i < NUM_MENU; i++) {
         int row = i < 4 ? 0 : 1, col = i < 4 ? i : i - 4, nrow = row ? NUM_MENU - 4 : 4;
-        int x = W / 2 - (nrow * 220 - 20) / 2 + col * 220, y = 205 + row * 98;
+        int x = W / 2 - (nrow * 228 - 20) / 2 + col * 228, y = 172 + row * 100;
         bool sel = i == curTrack;
-        DrawRectangle(x, y, 200, 88, sel ? (Color){ 255, 120, 20, 230 } : (Color){ 0, 0, 0, 140 });
-        if (sel) DrawRectangleLines(x - 3, y - 3, 206, 94, WHITE);
-        static const char *names[NUM_MENU] = { "INITIATION", "COULOIR", "VERTIGE", "CANYON", "ARCHIPEL", "NEON", "ENTRAINEMENT" };
-        if (i == TRAINING) {
-            DrawTextC("MODE LIBRE", x + 100, y + 10, 20, WHITE);
-            DrawTextC(names[i], x + 100, y + 34, 24, WHITE);
-            DrawTextC("tricks, sans chrono", x + 100, y + 64, 18, (Color){ 230, 240, 255, 255 });
-            continue;
-        }
-        DrawTextC(TextFormat("PISTE %d", i + 1), x + 100, y + 10, 20, WHITE);
-        DrawTextC(names[i], x + 100, y + 34, 24, WHITE);
-        DrawTextC(bestTimes[i] > 0 ? FmtTime(bestTimes[i]) : "pas de temps", x + 100, y + 64, 18, (Color){ 230, 240, 255, 255 });
+        Rectangle r = { (float)x, (float)y, 208, 88 };
+        DrawRectangleRounded(r, 0.14f, 6, sel ? (Color){ 255, 122, 24, 240 } : (Color){ 10, 14, 26, 170 });
+        if (sel) DrawRectangleRoundedLinesEx(r, 0.14f, 6, 3, WHITE);
+        static const char *names[NUM_MENU] = { "Initiation", "Couloir", "Vertige", "Canyon", "Archipel", "Néon", "Entraînement" };
+        Color sub = sel ? (Color){ 255, 240, 225, 255 } : (Color){ 175, 190, 215, 255 };
+        DrawTextC(i == TRAINING ? "MODE LIBRE" : TextFormat("PISTE %d", i + 1), x + 104, y + 10, 16, sub);
+        DrawTextC(names[i], x + 104, y + 31, 28, WHITE);
+        DrawTextC(i == TRAINING ? "tricks, sans chrono" : bestTimes[i] > 0 ? TextFormat("record %s", FmtTime(bestTimes[i])) : "pas encore de temps", x + 104, y + 64, 16, sub);
     }
-    const char *lines[] = {
-        "Q / D          tourner",
-        "S              sol : aero + colle au sol (pas de decollage)   |   air : redresser le nez / planer",
-        "Z              sol : ollie (saut)   |   air : plonger le nez / descendre plus vite",
-        "SHIFT + Q/D    drift : vire fort, perd un peu de vitesse, CHARGE LE BOOST",
-        "ESPACE         utiliser le boost",
-        "R              recommencer tout de suite (sans 3-2-1)   |   ECHAP  menu   |   T  ralenti (entrainement)",
-        "VIDE           pistes 4-6 : rater un saut = chute, reprise au dernier point (le chrono continue)",
-        "TRICKS (air)   H grab Mute  J grab Indy  H+J Truck Driver  K spin 180 (Q = BS)  L flip",
-        "               K>L Rodeo   L>K Misty   KKLL Double Cork 900   KKKLL Double Cork 1080",
-        "               gros combo = vitesse   |   atterrir en pleine rotation = chute",
-        "Pour aller vite : prendre la corde interieure, toucher les pads bleus, eviter rochers/murs,",
-        "frôler les obstacles (charge le boost), atterrir ALIGNE avec la pente (indicateur en bas a droite).",
+    // touches de base
+    int px = W / 2 - 470, py = 382, pw = 940, ph = 196;
+    DrawRectangleRounded((Rectangle){ (float)px, (float)py, (float)pw, (float)ph }, 0.08f, 6, (Color){ 10, 14, 26, 175 });
+    DrawTextF("Contrôles", px + 24, py + 14, 22, (Color){ 255, 200, 80, 255 });
+    struct { const char *keys, *what; } ctl[6] = {
+        { "Q D", "tourner" }, { "Z", "sauter (ollie)" }, { "S", "position aéro, collé au sol" },
+        { "Maj", "drift : charge le boost" }, { "Espace", "boost" }, { "R", "recommencer" },
     };
-    int y = 420;
-    int nl = (int)(sizeof lines / sizeof lines[0]);
-    DrawRectangle(W / 2 - 520, y - 12, 1040, nl * 23 + 20, (Color){ 0, 0, 0, 150 });
-    for (int i = 0; i < nl; i++) DrawText(lines[i], W / 2 - 500, y + i * 23, 18, WHITE);
+    for (int i = 0; i < 6; i++) {
+        int cx = px + 24 + (i % 2) * 460, cy = py + 50 + (i / 2) * 46;
+        int w = DrawKeySeq(ctl[i].keys, cx, cy, 34, true);
+        DrawTextF(ctl[i].what, cx + w + 14, cy + 6, 22, WHITE);
+    }
+    // navigation
+    struct { const char *k, *what; } nav[4] = { { "Entrée", "jouer" }, { "T", "tricks et figures" }, { "Tab", "replays" }, { "Échap", "quitter" } };
+    int tot = 0;
+    for (int i = 0; i < 4; i++) tot += DrawKeySeq(nav[i].k, 0, 0, 34, false) + 12 + MeasureTextF(nav[i].what, 22) + 40;
+    int nx = W / 2 - (tot - 40) / 2, ny = Hh - 62;
+    for (int i = 0; i < 4; i++) {
+        nx += DrawKeySeq(nav[i].k, nx, ny, 34, true) + 12;
+        DrawTextF(nav[i].what, nx, ny + 6, 22, i == 1 ? (Color){ 255, 200, 80, 255 } : WHITE);
+        nx += MeasureTextF(nav[i].what, 22) + 40;
+    }
 }
 
 // ================================================================ Replays
@@ -2270,6 +2486,9 @@ static void UpdateViewer(float dt) {
         for (int i = 0; i < vH.nevents; i++) if (vE[i].t > prev && vE[i].t <= vT) AddPopup(vE[i].text, vE[i].c);
     }
     ApplyReplayFrame(vT);
+    if (P.animPrevAir && !P.air) P.squashV += 1.8f;   // amorti des genoux à l'atterrissage
+    P.animPrevAir = P.air;
+    AnimUpdate(&P, pdt);
     ReplayCamera(dt);
     UpdateEffects(pdt, true);
     float spd = P.v;
@@ -2288,8 +2507,8 @@ static const char *ItemLabel(const RHeader *h) {
 static void DrawStatus(void) {
     if (statusT <= 0 || !statusMsg[0]) return;
     int W = GetScreenWidth(), Hh = GetScreenHeight();
-    int sz = 20; while (sz > 12 && MeasureText(statusMsg, sz) > W - 40) sz -= 2;
-    int w = MeasureText(statusMsg, sz) + 30, y = state == ST_REPLAYS ? Hh - 112 : 118;
+    int sz = 20; while (sz > 12 && MeasureTextF(statusMsg, sz) > W - 40) sz -= 2;
+    int w = MeasureTextF(statusMsg, sz) + 30, y = state == ST_REPLAYS ? Hh - 112 : 118;
     DrawRectangle(W / 2 - w / 2, y, w, sz + 14, (Color){ 0, 0, 0, (unsigned char)(200 * fminf(1, statusT)) });
     DrawTextC(statusMsg, W / 2, y + 7, sz, (Color){ 255, 230, 120, (unsigned char)(255 * fminf(1, statusT)) });
     (void)Hh;
@@ -2327,7 +2546,7 @@ static void DrawBrowser(void) {
         if (row >= first && row < first + maxRows) {
             const char *hd = part ? TextFormat("GARDES (%d)", b - a) : TextFormat("DERNIERES COURSES (%d / %d)", b - a, REP_KEEP);
             DrawTextShadow(hd, x, y + (row - first) * rowH + 4, 20, (Color){ 255, 200, 60, 255 });
-            if (b == a) DrawText(part ? "  aucun : F pour garder un replay" : "  aucun : termine une course !", x + 330, y + (row - first) * rowH + 6, 18, (Color){ 200, 210, 230, 255 });
+            if (b == a) DrawTextF(part ? "  aucun : F pour garder un replay" : "  aucun : termine une course !", x + 330, y + (row - first) * rowH + 6, 18, (Color){ 200, 210, 230, 255 });
         }
         row++;
         for (int i = a; i < b; i++, row++) {
@@ -2335,7 +2554,7 @@ static void DrawBrowser(void) {
             int ry = y + (row - first) * rowH;
             bool sel = i == selItem;
             if (sel) DrawRectangle(x - 10, ry, 880, rowH - 2, (Color){ 255, 120, 20, 220 });
-            DrawText(ItemLabel(&items[i].h), x + 10, ry + 5, 20, WHITE);
+            DrawTextF(ItemLabel(&items[i].h), x + 10, ry + 5, 20, WHITE);
         }
     }
     const char *help1 = "Z/S choisir   ENTREE regarder   F garder   E exporter   X supprimer   ECHAP menu";
@@ -2359,7 +2578,7 @@ static void DrawViewerHUD(void) {
     // vitesse
     const char *st = TextFormat("%d", (int)(P.v * 3.6f));
     DrawTextShadow(st, 28, Hh - 160, 64, P.boosting ? (Color){ 0, 230, 255, 255 } : WHITE);
-    DrawTextShadow("km/h", 28 + MeasureText(st, 64) + 8, Hh - 128, 26, WHITE);
+    DrawTextShadow("km/h", 28 + MeasureTextF(st, 64) + 8, Hh - 128, 26, WHITE);
     // barre de temps + événements
     int tx = 30, tw = W - 60, ty = Hh - 70;
     DrawRectangle(tx, ty, tw, 10, (Color){ 0, 0, 0, 150 });
@@ -2434,7 +2653,11 @@ static void RunAsync(void (*fn)(void)) { updJob = fn; void *h = CreateThread(NUL
 #include <unistd.h>
 #include <sys/stat.h>
 #define UPD_ASSET "vitesse-linux-x86_64"
-static bool UpdExePath(void) { ssize_t n = readlink("/proc/self/exe", updExe, sizeof updExe - 1); if (n <= 0) return false; updExe[n] = 0; return true; }
+static bool UpdExePath(void) {
+    const char *e = getenv("VITESSE_EXE"); // lancé via le lanceur NixOS : /proc/self/exe serait le chargeur de la glibc
+    if (e && e[0]) { snprintf(updExe, sizeof updExe, "%s", e); return true; }
+    ssize_t n = readlink("/proc/self/exe", updExe, sizeof updExe - 1); if (n <= 0) return false; updExe[n] = 0; return true;
+}
 static bool Download(const char *url, const char *dest) {
     if (strchr(dest, '\'') || strchr(url, '\'')) return false; // jamais de guillemet simple passé au shell
     char cmd[2600];
@@ -2504,7 +2727,8 @@ static void UpdRestartNow(void) {
 #ifdef _WIN32
     ShellExecuteA(NULL, "open", updExe, NULL, NULL, 1);
 #else
-    execv(updExe, gArgv);
+    const char *l = getenv("VITESSE_LAUNCHER");             // NixOS : on relance via le lanceur
+    execv(l && l[0] ? l : updExe, gArgv);
 #endif
 }
 #else
@@ -2526,16 +2750,130 @@ static void UpdateUpdater(void) {
 static void DrawUpdater(void) {
     int W = GetScreenWidth(), Hh = GetScreenHeight();
     const char *ver = VITESSE_BUILD ? TextFormat("build %d", VITESSE_BUILD) : "version de dev";
-    DrawText(ver, W - MeasureText(ver, 16) - 12, Hh - 24, 16, (Color){ 220, 230, 255, 200 });
+    DrawTextF(ver, W - MeasureTextF(ver, 16) - 12, Hh - 24, 16, (Color){ 220, 230, 255, 200 });
     const char *msg = NULL; Color c = { 255, 220, 80, 255 };
     if (updState == UPD_AVAILABLE) msg = TextFormat("Mise a jour disponible : build %d  -  appuie sur U pour mettre a jour", updLatest);
     else if (updState == UPD_DOWNLOADING) msg = TextFormat("Telechargement du build %d...", updLatest);
     else if (updState == UPD_READY) msg = "Redemarrage...";
     if (!msg) return;
-    int w = MeasureText(msg, 22) + 30;
+    int w = MeasureTextF(msg, 22) + 30;
     DrawRectangle(W / 2 - w / 2, 126, w, 36, (Color){ 20, 80, 30, 230 });
     DrawRectangleLines(W / 2 - w / 2, 126, w, 36, c);
     DrawTextC(msg, W / 2, 133, 22, c);
+}
+
+// ================================================================ Écran des tricks : démos animées en 3D
+typedef struct { char key; float t0, t1; } DemoEv;   // 'K' spin, 'B' spin backside (Q+K), 'L' flip, 'H' / 'J' grab tenu de t0 à t1
+typedef struct { const char *name, *keys, *desc; float air; DemoEv ev[6]; int nev; } TrickDemo;
+static const TrickDemo DEMOS[] = {
+    { "Mute", "H", "Main avant sur la carre. Garde H appuyé.", 1.7f, { { 'H', 0.15f, 1.35f } }, 1 },
+    { "Indy", "J", "Main arrière sur la carre. Garde J appuyé.", 1.7f, { { 'J', 0.15f, 1.35f } }, 1 },
+    { "Truck Driver", "H + J", "Les deux mains en même temps.", 1.7f, { { 'H', 0.15f, 1.35f }, { 'J', 0.15f, 1.35f } }, 2 },
+    { "360", "K K", "Chaque K = 180°. Avec Q : backside.", 1.6f, { { 'K', 0.15f, 0 }, { 'K', 0.21f, 0 } }, 2 },
+    { "Backflip", "L", "Un flip arrière, bien droit.", 1.6f, { { 'L', 0.15f, 0 } }, 1 },
+    { "Rodeo 540", "K > L", "Rotation puis flip : désaxé.", 1.7f, { { 'K', 0.15f, 0 }, { 'L', 0.21f, 0 } }, 2 },
+    { "Misty 540", "L > K", "Flip puis rotation.", 1.7f, { { 'L', 0.15f, 0 }, { 'K', 0.21f, 0 } }, 2 },
+    { "Double Cork 1080", "K K K L L", "Le gros morceau : il faut un grand saut.", 2.05f,
+      { { 'K', 0.15f, 0 }, { 'K', 0.21f, 0 }, { 'K', 0.27f, 0 }, { 'L', 0.33f, 0 }, { 'L', 0.39f, 0 } }, 5 },
+};
+#define NUM_DEMOS ((int)(sizeof DEMOS / sizeof DEMOS[0]))
+static Player demoP[NUM_DEMOS];
+static float demoT[NUM_DEMOS];
+static char demoName[NUM_DEMOS][160];
+static RenderTexture2D demoRT[NUM_DEMOS];
+static bool demoInit = false;
+static float tricksTime = 0;
+#define DEMO_W 280
+#define DEMO_H 150
+#define DEMO_GROUND 0.45f // temps au sol avant le saut
+
+static void UpdateDemos(float dt) {
+    if (!demoInit) {
+        for (int i = 0; i < NUM_DEMOS; i++) { demoRT[i] = LoadRenderTexture(DEMO_W, DEMO_H); demoT[i] = -0.15f * i; }
+        demoInit = true;
+    }
+    for (int i = 0; i < NUM_DEMOS; i++) {
+        const TrickDemo *d = &DEMOS[i];
+        Player *p = &demoP[i];
+        float period = DEMO_GROUND + d->air + 0.75f;
+        float t0 = demoT[i];
+        demoT[i] += dt;
+        if (demoT[i] >= period) { demoT[i] -= period; t0 = -1; }
+        float t = demoT[i];
+        Input in = { 0 };
+        if (t >= DEMO_GROUND && t < DEMO_GROUND + d->air) {
+            float at = t - DEMO_GROUND, pat = t0 - DEMO_GROUND;
+            if (!p->air) { p->air = true; p->airTime = 0; TrickResetAir(p); p->squashV -= 2.0f; }
+            p->airTime = at;
+            for (int k = 0; k < d->nev; k++) {
+                const DemoEv *e = &d->ev[k];
+                if (e->key == 'H' || e->key == 'J') { bool on = at >= e->t0 && at < e->t1; if (e->key == 'H') in.gH |= on; else in.gJ |= on; }
+                else if (pat < e->t0 && at >= e->t0) {
+                    if (e->key == 'L') in.lPressed = true;
+                    else { in.kPressed = true; in.left = e->key == 'B'; }
+                }
+            }
+        } else if (p->air) { // atterrissage
+            ComboName(p, demoName[i], sizeof demoName[i]);
+            p->air = false; TrickResetAir(p); p->squashV += 2.6f;
+        }
+        if (p->air) ComboName(p, demoName[i], sizeof demoName[i]);
+        else if (t < DEMO_GROUND) demoName[i][0] = 0;
+        UpdateTricks(p, in, dt);
+        AnimUpdate(p, dt);
+    }
+}
+// rendu des aperçus (dans des textures, avant BeginDrawing)
+static void RenderDemos(void) {
+    if (!demoInit || !riderOk) return;
+    for (int i = 0; i < NUM_DEMOS; i++) {
+        const TrickDemo *d = &DEMOS[i];
+        Player *p = &demoP[i];
+        float at = p->air ? Clamp(demoT[i] - DEMO_GROUND, 0, d->air) / d->air : 0;
+        float y = 2.4f * 4 * at * (1 - at);
+        float a = tricksTime * 0.35f + i * 0.7f;
+        Camera3D c = { 0 };
+        c.position = V3(3.3f * cosf(a), 1.5f + y * 0.6f, 3.3f * sinf(a));
+        c.target = V3(0, 0.85f + y * 0.85f, 0);
+        c.up = V3(0, 1, 0); c.fovy = 42; c.projection = CAMERA_PERSPECTIVE;
+        SetShaderValue(riderShader, locRView, &c.position, SHADER_UNIFORM_VEC3);
+        BeginTextureMode(demoRT[i]);
+        ClearBackground((Color){ 120, 165, 225, 255 });
+        DrawRectangleGradientV(0, 0, DEMO_W, DEMO_H, (Color){ 70, 125, 205, 255 }, (Color){ 200, 222, 245, 255 });
+        BeginMode3D(c);
+        DrawCylinder(V3(0, -0.05f, 0), 6, 6, 0.05f, 32, (Color){ 238, 244, 252, 255 });
+        float sh = Clamp(0.9f - y * 0.15f, 0.35f, 0.9f);
+        DrawCylinder(V3(0, 0.005f, 0), sh, sh, 0.01f, 20, (Color){ 150, 165, 195, 255 });
+        DrawRider(V3(0, y, 0), 0, 0, 0, PlayerPose(p), WHITE);
+        EndMode3D();
+        EndTextureMode();
+    }
+}
+static void DrawTricksScreen(void) {
+    int W = GetScreenWidth(), Hh = GetScreenHeight();
+    DrawRectangle(0, 0, W, Hh, (Color){ 8, 16, 34, 200 });
+    DrawTextCS("TRICKS", W / 2, 16, 60, WHITE);
+    DrawTextCS("En l'air seulement. Enchaîne-les : un gros combo donne de la vitesse à l'atterrissage.", W / 2, 84, 20, (Color){ 215, 228, 255, 255 });
+    int cw = DEMO_W, ch = DEMO_H + 92, gap = 18;
+    int x0 = W / 2 - (4 * cw + 3 * gap) / 2, y0 = 120;
+    for (int i = 0; i < NUM_DEMOS; i++) {
+        int x = x0 + (i % 4) * (cw + gap), y = y0 + (i / 4) * (ch + gap);
+        DrawRectangleRounded((Rectangle){ (float)x - 6, (float)y - 6, (float)cw + 12, (float)ch + 12 }, 0.06f, 6, (Color){ 10, 14, 26, 200 });
+        if (demoInit) DrawTextureRec(demoRT[i].texture, (Rectangle){ 0, 0, DEMO_W, -DEMO_H }, (Vector2){ (float)x, (float)y }, WHITE);
+        if (demoName[i][0]) {
+            int w = MeasureTextF(demoName[i], 16) + 14;
+            DrawRectangleRounded((Rectangle){ (float)x + 6, (float)y + 6, (float)w, 24 }, 0.4f, 6, (Color){ 0, 0, 0, 150 });
+            DrawTextF(demoName[i], x + 13, y + 10, 16, (Color){ 255, 160, 255, 255 });
+        }
+        DrawTextF(DEMOS[i].name, x + 2, y + DEMO_H + 8, 24, WHITE);
+        DrawKeySeq(DEMOS[i].keys, x + 2, y + DEMO_H + 38, 28, true);
+        DrawTextF(DEMOS[i].desc, x + 2, y + DEMO_H + 72, 15, (Color){ 190, 205, 230, 255 });
+    }
+    const char *tip = "À l'atterrissage : aligne la planche avec la pente (Z / S en l'air). Atterrir en pleine rotation = chute.";
+    DrawTextCS(tip, W / 2, Hh - 80, 18, (Color){ 255, 210, 110, 255 });
+    int kx = W / 2 - 120;
+    kx += DrawKey("Échap", kx, Hh - 46, 32) + 12;
+    DrawTextF("retour au menu", kx, Hh - 40, 22, WHITE);
 }
 
 static void MenuFlyover(float dt) {
@@ -2553,6 +2891,7 @@ static void MenuFlyover(float dt) {
 
 int main(int argc, char **argv) {
     gArgv = argv;
+    if (argc > 1 && !strcmp(argv[1], "--build")) { printf("%d\n", VITESSE_BUILD); return 0; } // utilisé par le lanceur NixOS
     SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE);
     InitWindow(1280, 720, "VITESSE");
     SetExitKey(KEY_NULL);
@@ -2578,6 +2917,15 @@ int main(int argc, char **argv) {
         "out vec4 finalColor;\n"
         "void main(){ float d=length(fragPos-viewPos); float f=1.0-exp(-pow(d*fogDensity,2.0));\n"
         "  finalColor=vec4(mix(fragColor.rgb,fogColor,clamp(f,0.0,1.0)),fragColor.a); }\n";
+    LoadGameFonts();
+    LoadRider();
+    {   // icône de la fenêtre (sous Windows, l'icône vient aussi de la ressource du .exe)
+        static const unsigned char ICON_PNG[] = {
+#embed "assets/icon.png"
+        };
+        Image ic = LoadImageFromMemory(".png", ICON_PNG, (int)sizeof ICON_PNG);
+        if (ic.data) { SetWindowIcon(ic); UnloadImage(ic); }
+    }
     fogShader = LoadShaderFromMemory(vs, fs);
     locViewPos = GetShaderLocation(fogShader, "viewPos");
     locFogColor = GetShaderLocation(fogShader, "fogColor");
@@ -2635,7 +2983,12 @@ int main(int argc, char **argv) {
             if (nimp > 0 && OpenViewer(last)) Status(nimp > 1 ? TextFormat("%d replays importes", nimp) : TextFormat("Replay importe : %s", GetFileName(last)));
         }
 
-        if (state == ST_REPLAYS) {
+        if (state == ST_TRICKS) {
+            MenuFlyover(dt);
+            tricksTime += dt;
+            UpdateDemos(dt);
+            if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_T) || IsKeyPressed(KEY_BACKSPACE)) { state = ST_MENU; menuTime = 0; }
+        } else if (state == ST_REPLAYS) {
             MenuFlyover(dt);
             UpdateBrowser(dt);
         } else if (state == ST_VIEW) {
@@ -2650,6 +3003,7 @@ int main(int argc, char **argv) {
             UpdateUpdater();
             if (updRestart) quit = true;
             if (IsKeyPressed(KEY_TAB)) { RefreshReplayList(); selItem = 0; state = ST_REPLAYS; browserTime = 0; }
+            else if (IsKeyPressed(KEY_T)) { state = ST_TRICKS; tricksTime = 0; }
             // en dernier : sinon le survol du menu écrase la position de départ
             else if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)) ResetRun(true);  // entrée sur la piste : 3-2-1
         } else if (IsKeyPressed(KEY_ESCAPE)) {
@@ -2725,7 +3079,9 @@ int main(int argc, char **argv) {
             gWindCut = 0.015f + 0.2f * Clamp(spd / 120.0f, 0, 1);
         }
 
+        if (state == ST_TRICKS) RenderDemos();
         SetShaderValue(fogShader, locViewPos, &cam.position, SHADER_UNIFORM_VEC3);
+        if (riderOk) SetShaderValue(riderShader, locRView, &cam.position, SHADER_UNIFORM_VEC3);
 
         BeginDrawing();
         ClearBackground(TH->fog);
@@ -2760,6 +3116,8 @@ int main(int argc, char **argv) {
             DrawViewerHUD();
         } else if (state == ST_REPLAYS) {
             DrawBrowser();
+        } else if (state == ST_TRICKS) {
+            DrawTricksScreen();
         } else {
             DrawMenu();
             DrawUpdater();
