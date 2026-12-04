@@ -1,0 +1,31 @@
+# À chaque push sur main : build Linux + Windows avec Nix, puis release avec les deux exécutables.
+name: release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+
+      - name: Build
+        run: |
+          mkdir out
+          install -m755 "$(nix build .#portable --no-link --print-out-paths)/bin/vitesse-linux-x86_64" out/
+          install -m755 "$(nix build .#windows --no-link --print-out-paths)/bin/vitesse.exe" out/vitesse-windows.exe
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" out/* \
+            --target "${{ github.sha }}" \
+            --title "Build ${{ github.run_number }}" \
+            --notes "Commit ${{ github.sha }}"
