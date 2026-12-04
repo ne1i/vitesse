@@ -5,7 +5,7 @@
 # Produit <dossier_sortie>/rider_model.h (maillages en C, intégrés au jeu) et, avec "rendu",
 # des images de contrôle. Le personnage est fait de pièces rigides posées par le jeu le long
 # d'un squelette : chaque membre est modélisé avec son articulation à l'origine et l'os selon +Y.
-# Style : low poly à facettes (normales par face), comme le reste du jeu.
+# Style : low poly façon PS2 : formes propres, ombrage lisse, arêtes vives au-delà de SHARP degrés.
 #
 # Repère "jeu" : y vers le haut, x vers l'avant du rider (côté orteils), z le long de la planche.
 # Blender est z-up : on construit en coordonnées jeu et on convertit avec G2B.
@@ -17,6 +17,7 @@ OUT = ARGS[0]
 RENDER = "rendu" in ARGS
 os.makedirs(OUT, exist_ok=True)
 
+SHARP = 40.0
 def G2B(p): return Vector((p[0], -p[2], p[1]))
 def B2G(v): return (v.x, v.z, -v.y)
 TAU = 2 * math.pi
@@ -51,7 +52,7 @@ C = {
     "lace": mat("lacets", (252, 252, 252)), "black": mat("noir", (22, 22, 26)),
     "cap1": mat("casquette", (26, 86, 210)), "cap2": mat("casquette2", (18, 60, 160)), "under": mat("sous_visiere", (32, 150, 70)),
     "btn": mat("bouton", (230, 44, 44)), "logo": mat("logo", (40, 170, 80)),
-    "eyew": mat("oeil", (252, 252, 252)), "eyeb": mat("pupille", (18, 18, 22)), "mouth": mat("bouche", (120, 40, 34)),
+    "eyew": mat("oeil", (252, 252, 252)), "eyeb": mat("pupille", (18, 18, 22)), "mouth": mat("bouche", (96, 48, 26)),
     "brow": mat("sourcil", (70, 40, 20)), "band": mat("poignet", (40, 170, 80)), "hair": mat("cheveux", (92, 56, 28)),
     "lens1": mat("verre_haut", (30, 26, 64)), "lens2": mat("verre_bas", (120, 76, 196)), "frame": mat("monture", (16, 16, 20)),
     "base": mat("semelle_planche", (24, 24, 30)), "edge": mat("carre", (160, 166, 176)), "side": mat("chant", (250, 196, 30)),
@@ -104,12 +105,30 @@ class Part:
             y = c[1] + r[1] * math.cos(ph)
             R.append([(c[0] + r[0] * math.sin(ph) * math.cos(TAU * k / segs + rot), y, c[2] + r[2] * math.sin(ph) * math.sin(TAU * k / segs + rot)) for k in range(segs)])
         return self.loft(R, matfn or (lambda i, k: key))
+    def shell(self, outer, inner, keep, key):
+        """Vêtement à épaisseur : grilles d'anneaux extérieure/intérieure, faces gardées si keep(i,k), bords fermés."""
+        n = len(outer[0]); m = len(outer)
+        O = [[self.v(p) for p in r] for r in outer]
+        I = [[self.v(p) for p in r] for r in inner]
+        K = lambda i, k: 0 <= i < m - 1 and keep(i, k % n)
+        for i in range(m - 1):
+            for k in range(n):
+                if not K(i, k): continue
+                k1 = (k + 1) % n
+                self.face((O[i][k], O[i][k1], O[i + 1][k1], O[i + 1][k]), key)
+                self.face((I[i + 1][k], I[i + 1][k1], I[i][k1], I[i][k]), key)
+                if not K(i - 1, k): self.face((O[i][k1], O[i][k], I[i][k], I[i][k1]), key)
+                if not K(i + 1, k): self.face((O[i + 1][k], O[i + 1][k1], I[i + 1][k1], I[i + 1][k]), key)
+                if not K(i, k - 1): self.face((O[i + 1][k], O[i][k], I[i][k], I[i + 1][k]), key)
+                if not K(i, k + 1): self.face((O[i][k1], O[i + 1][k1], I[i + 1][k1], I[i][k1]), key)
     def obj(self):
         me = bpy.data.meshes.new(self.name)
+        bmesh.ops.remove_doubles(self.bm, verts=self.bm.verts, dist=1e-5) if False else None
         bmesh.ops.recalc_face_normals(self.bm, faces=self.bm.faces)
         self.bm.to_mesh(me); self.bm.free()
         for m in self.mats: me.materials.append(m)
-        for p in me.polygons: p.use_smooth = False
+        for p in me.polygons: p.use_smooth = True
+        me.set_sharp_from_angle(angle=math.radians(SHARP))
         ob = bpy.data.objects.new(self.name, me)
         scene.collection.objects.link(ob)
         return ob
@@ -128,75 +147,74 @@ LEN = {"shin": 0.44, "thigh": 0.44, "upperarm": 0.29, "forearm": 0.26, "torso": 
 
 # ================================================================== TÊTE + CASQUETTE (origine : haut du cou)
 P = Part("head")
-n = 10
-head_rings = [  # y, rx (avant-arrière), rz (largeur), décalage avant (menton)
-    (0.000, 0.050, 0.050, 0.000), (0.030, 0.080, 0.070, 0.022), (0.080, 0.104, 0.092, 0.016),
-    (0.140, 0.116, 0.106, 0.004), (0.205, 0.114, 0.106, -0.004), (0.255, 0.098, 0.094, -0.008),
-]
-P.loft([ring(y, rx, rz, n, cx=cx, rot=math.pi / n) for (y, rx, rz, cx) in head_rings], lambda i, k: "skin", True, True)
-def front_x(y, z):  # surface avant du visage (pour coller lunettes et bouche)
+n = 14
+head_rings = [  # y, rx (avant-arrière), rz (largeur), décalage avant (menton, mâchoire)
+    (0.000, 0.050, 0.050, 0.000), (0.025, 0.072, 0.064, 0.020), (0.050, 0.092, 0.080, 0.022), (0.085, 0.106, 0.094, 0.014),
+    (0.125, 0.114, 0.104, 0.006), (0.170, 0.116, 0.106, 0.000), (0.215, 0.110, 0.104, -0.006), (0.250, 0.094, 0.092, -0.010),
+    (0.275, 0.060, 0.062, -0.012)]
+P.loft([ring(y, rx, rz, n, cx=cx) for (y, rx, rz, cx) in head_rings], lambda i, k: "skin", True, True)
+def front_x(y, z):  # surface avant du visage (pour poser lunettes et bouche)
     for (ya, ra, za, ca), (yb, rb, zb, cb) in zip(head_rings, head_rings[1:]):
         if ya <= y <= yb:
             t = (y - ya) / (yb - ya)
             rx, rz, cx = ra + (rb - ra) * t, za + (zb - za) * t, ca + (cb - ca) * t
-            return cx + rx * math.sqrt(max(0.0, 1 - (z / rz) ** 2)) * math.cos(math.pi / n)
+            return cx + rx * math.sqrt(max(0.0, 1 - (z / rz) ** 2))
     return 0.1
 for s in (-1, 1):
-    P.blob((-0.004, 0.132, s * 0.106), (0.026, 0.034, 0.012), 6, 4, "skin2")               # oreilles
-# lunettes de soleil enveloppantes : verres miroir (deux tons), monture, branches jusqu'aux oreilles
+    P.loft([ring(y, 0.026 * f, 0.010, 8, cx=-0.004, cz=s * 0.104) for (y, f) in ((0.100, 0.4), (0.112, 0.9), (0.135, 1.0), (0.158, 0.8), (0.168, 0.3))],
+           lambda i, k: "skin", True, True)                                                     # oreilles
+# nez
+P.loft([ring(0.150, 0.010, 0.012, 8, cx=front_x(0.150, 0) - 0.006), ring(0.132, 0.018, 0.016, 8, cx=front_x(0.132, 0) - 0.002),
+        ring(0.118, 0.014, 0.019, 8, cx=front_x(0.118, 0) + 0.004)], lambda i, k: "skin", True, True)
+# lunettes de soleil enveloppantes : verres miroir (deux tons), monture, branches
 for s in (-1, 1):
     zs = [s * 0.008, s * 0.030, s * 0.060, s * 0.086, s * 0.100]
-    top = [0.184, 0.192, 0.192, 0.186, 0.174]
-    mid = [0.158, 0.160, 0.160, 0.157, 0.152]
-    bot = [0.140, 0.124, 0.120, 0.126, 0.140]
+    top = [0.186, 0.193, 0.193, 0.187, 0.175]
+    mid = [0.160, 0.162, 0.162, 0.159, 0.154]
+    bot = [0.142, 0.127, 0.123, 0.129, 0.142]
     for j in range(4):
         for (ya0, ya1, yb0, yb1, key) in ((top[j], top[j + 1], mid[j], mid[j + 1], "lens1"), (mid[j], mid[j + 1], bot[j], bot[j + 1], "lens2")):
-            q = [(front_x(ya0, zs[j]) + 0.012, ya0, zs[j]), (front_x(ya1, zs[j + 1]) + 0.012, ya1, zs[j + 1]),
-                 (front_x(yb1, zs[j + 1]) + 0.012, yb1, zs[j + 1]), (front_x(yb0, zs[j]) + 0.012, yb0, zs[j])]
+            q = [(front_x(ya0, zs[j]) + 0.014, ya0, zs[j]), (front_x(ya1, zs[j + 1]) + 0.014, ya1, zs[j + 1]),
+                 (front_x(yb1, zs[j + 1]) + 0.014, yb1, zs[j + 1]), (front_x(yb0, zs[j]) + 0.014, yb0, zs[j])]
             P.face([P.v(p) for p in (q if s > 0 else q[::-1])], key)
-            P.face([P.v((p[0] - 0.004, p[1], p[2])) for p in (q[::-1] if s > 0 else q)], "frame")
-        P.box(front_x(top[j], zs[j]) + 0.006, front_x(top[j], zs[j]) + 0.016, top[j] - 0.004, top[j] + 0.008,
-              min(zs[j], zs[j + 1]), max(zs[j], zs[j + 1]), "frame")                          # monture haute
-    P.box(-0.010, front_x(0.18, 0.09) + 0.008, 0.172, 0.182, s * 0.096, s * 0.106, "frame")  # branche
-P.box(front_x(0.17, 0) + 0.004, front_x(0.17, 0) + 0.018, 0.160, 0.176, -0.012, 0.012, "frame")   # pont
-P.loft([ring(0.128, 0.020, 0.018, 6, cx=0.112), ring(0.120, 0.016, 0.015, 6, cx=0.150)], lambda i, k: "skin2", True, True)  # nez
-# bouche en coin (smirk) : relevée d'un côté, petit pli de joue
-mz = [-0.044, -0.022, 0.000, 0.020, 0.036, 0.048]
-my = [0.070, 0.066, 0.066, 0.071, 0.082, 0.096]
-th = [0.004, 0.006, 0.007, 0.007, 0.006, 0.004]
-fx = lambda y, z: max(front_x(y, z), front_x(y + 0.01, z), front_x(y - 0.01, z)) + 0.007
-U = [P.v((fx(my[j], mz[j]), my[j] + th[j], mz[j])) for j in range(6)]      # bande continue (sommets partagés)
-D = [P.v((fx(my[j], mz[j]), my[j] - th[j], mz[j])) for j in range(6)]
+            P.face([P.v((p[0] - 0.005, p[1], p[2])) for p in (q[::-1] if s > 0 else q)], "frame")
+        P.box(front_x(top[j], zs[j]) + 0.007, front_x(top[j], zs[j]) + 0.018, top[j] - 0.004, top[j] + 0.009,
+              min(zs[j], zs[j + 1]) - 0.001, max(zs[j], zs[j + 1]) + 0.001, "frame")
+    P.box(-0.012, front_x(0.18, 0.095) + 0.010, 0.172, 0.183, s * 0.100, s * 0.110, "frame")
+P.box(front_x(0.17, 0) + 0.006, front_x(0.17, 0) + 0.020, 0.160, 0.177, -0.012, 0.012, "frame")
+# bouche fermée en coin (smirk) : un trait fin, relevé d'un côté
+mz = [-0.034, -0.016, 0.002, 0.018, 0.030, 0.038]
+my = [0.073, 0.070, 0.0695, 0.071, 0.076, 0.084]
+fx = lambda y, z: max(front_x(y, z), front_x(y + 0.008, z), front_x(y - 0.008, z)) + 0.003
+U = [P.v((fx(my[j], mz[j]), my[j] + 0.0022, mz[j])) for j in range(6)]
+D = [P.v((fx(my[j], mz[j]), my[j] - 0.0022, mz[j])) for j in range(6)]
 for j in range(5): P.face((U[j + 1], U[j], D[j], D[j + 1]), "mouth")
-# mèches qui dépassent de la casquette (nuque, tempes)
+# mèches qui dépassent de la casquette (nuque, pattes)
 for (z, y, l) in ((-0.07, 0.205, 0.05), (-0.03, 0.198, 0.06), (0.01, 0.196, 0.065), (0.05, 0.198, 0.06), (0.085, 0.205, 0.05)):
-    base = [(-0.112, y + 0.020, z - 0.022), (-0.112, y + 0.020, z + 0.022), (-0.100, y + 0.024, z)]
-    tip = P.v((-0.125 - l * 0.4, y - l, z * 1.05))
-    B = [P.v(p) for p in base]
+    B = [P.v(p) for p in ((-0.106, y + 0.020, z - 0.022), (-0.106, y + 0.020, z + 0.022), (-0.094, y + 0.024, z))]
+    tip = P.v((-0.120 - l * 0.4, y - l, z * 1.05))
     for a, b in ((0, 1), (1, 2), (2, 0)): P.face((B[a], B[b], tip), "hair")
     P.face(B[::-1], "hair")
-for zs_ in (-1, 1):  # pattes près des oreilles
-    base = [(0.050, 0.205, zs_ * 0.112), (0.020, 0.205, zs_ * 0.112), (0.035, 0.208, zs_ * 0.100)]
-    tip = P.v((0.040, 0.150, zs_ * 0.112))
-    B = [P.v(p) for p in base]
+for zs_ in (-1, 1):
+    B = [P.v(p) for p in ((0.050, 0.205, zs_ * 0.108), (0.020, 0.205, zs_ * 0.108), (0.035, 0.208, zs_ * 0.096))]
+    tip = P.v((0.040, 0.150, zs_ * 0.108))
     for a, b in ((0, 1), (1, 2), (2, 0)): P.face((B[a], B[b], tip), "hair")
-# casquette : calotte à 6 panneaux de deux bleus, un peu trop grande
+# casquette : calotte à 6 panneaux de deux bleus (un peu trop grande), bouton, écusson losange, visière
 ns = 12
-cap = [ring(0.218 + 0.115 * math.sin(math.pi / 2 * t), 0.132 * math.cos(math.pi / 2 * t) + 0.004, 0.126 * math.cos(math.pi / 2 * t) + 0.004,
-            ns, cx=-0.006) for t in (0.0, 0.35, 0.65, 0.88)]
-P.loft(cap + [ring(0.336, 0.004, 0.004, ns, cx=-0.006)], lambda i, k: "cap1" if (k // 2) % 2 == 0 else "cap2", True, False)
-P.blob((-0.006, 0.338, 0.0), (0.018, 0.010, 0.018), 6, 3, "btn")                          # bouton
-for (x, h, key) in ((0.113, 0.030, "black"), (0.116, 0.021, "logo")):                       # écusson : losange
-    yc = 0.272
+cap = [ring(0.212 + 0.118 * math.sin(math.pi / 2 * t), 0.134 * math.cos(math.pi / 2 * t) + 0.004, 0.128 * math.cos(math.pi / 2 * t) + 0.004,
+            ns, cx=-0.006) for t in (0.0, 0.3, 0.55, 0.75, 0.9)]
+P.loft(cap + [ring(0.331, 0.004, 0.004, ns, cx=-0.006)], lambda i, k: "cap1" if (k // 2) % 2 == 0 else "cap2", True, False)
+P.blob((-0.006, 0.333, 0.0), (0.018, 0.010, 0.018), 8, 4, "btn")
+for (x, h, key) in ((0.116, 0.030, "black"), (0.119, 0.021, "logo")):
+    yc = 0.268
     P.face([P.v((x - 0.012 * (dy / h), yc + dy, dz)) for (dy, dz) in ((-h, 0), (0, -h * 0.8), (h, 0), (0, h * 0.8))], key)
-# visière large, bombée, dessous vert
-bv = 7
+bv = 8
 top, bot = [], []
 for j in range(bv + 1):
     a = -math.pi / 2 + math.pi * j / bv
-    for (lst, dy) in ((top, 0.0), (bot, -0.014)):
-        lst.append(((0.06 + 0.075 * math.cos(a) * 0.4, 0.226 + dy, 0.128 * math.sin(a)),
-                    (0.11 + 0.21 * math.cos(a) ** 0.8, 0.205 + 0.02 * math.cos(a) + dy - 0.03 * abs(math.sin(a)), 0.150 * math.sin(a))))
+    for (lst, dy) in ((top, 0.0), (bot, -0.013)):
+        lst.append(((0.06 + 0.075 * math.cos(a) * 0.4, 0.222 + dy, 0.130 * math.sin(a)),
+                    (0.11 + 0.21 * math.cos(a) ** 0.8, 0.201 + 0.02 * math.cos(a) + dy - 0.03 * abs(math.sin(a)), 0.152 * math.sin(a))))
 Vt = [(P.v(i), P.v(o)) for (i, o) in top]
 Vb = [(P.v(i), P.v(o)) for (i, o) in bot]
 for j in range(bv):
@@ -207,71 +225,90 @@ for j in (0, bv):
     P.face((Vt[j][0], Vb[j][0], Vb[j][1], Vt[j][1]), "cap2")
 PARTS["head"] = P.obj()
 
-# ================================================================== TORSE + MARCEL (origine : centre des hanches, cou à y = 0.56)
-P = Part("torso")
+# ================================================================== TORSE (peau) et MARCEL (vêtement à part, avec épaisseur)
 n = 12
-def chest(th):  # torse plus plat devant/derrière, pecs, omoplates
-    c, s = math.cos(th), math.sin(th)
-    return 1.0 + 0.06 * max(0, c) * (1 - abs(s)) - 0.04 * abs(c)
-tr = [(0.04, 0.098, 0.150), (0.15, 0.106, 0.158), (0.27, 0.118, 0.178), (0.36, 0.122, 0.192), (0.43, 0.110, 0.200),
-      (0.485, 0.082, 0.150), (0.515, 0.054, 0.060), (0.60, 0.050, 0.054)]
-def tank(i, k):
-    side = k in (2, 3, 4, 8, 9, 10)
-    if i <= 1: return "tank2" if i == 0 else "tank"       # bas du marcel (couture)
-    if i == 2: return "tank"
-    if i == 3: return "skin" if k in (3, 9) else "tank"   # emmanchures
-    if i == 4: return "tank" if k in (1, 5, 7, 11) else "skin"   # bretelles
-    return "skin"
-P.loft([ring(y, rx, rz, n, shape=chest) for (y, rx, rz) in tr], tank, True, True)
+def chest(th):  # pecs devant, dos plus plat
+    c = math.cos(th)
+    return 1.0 + 0.07 * max(0.0, c) ** 2 - 0.03 * max(0.0, -c)
+TORSO = [(0.02, 0.095, 0.140), (0.12, 0.100, 0.146), (0.24, 0.110, 0.160), (0.33, 0.118, 0.176), (0.41, 0.112, 0.192),
+         (0.47, 0.090, 0.172), (0.50, 0.070, 0.118), (0.52, 0.058, 0.064), (0.60, 0.050, 0.052)]
+P = Part("torso")
+P.loft([ring(y, rx, rz, n, shape=chest) for (y, rx, rz) in TORSO], lambda i, k: "skin", True, True)
 PARTS["torso"] = P.obj()
+
+P = Part("tank")
+def tr_at(y):
+    for (ya, xa, za), (yb, xb, zb) in zip(TORSO, TORSO[1:]):
+        if ya <= y <= yb:
+            t = (y - ya) / (yb - ya); return xa + (xb - xa) * t, za + (zb - za) * t
+    return TORSO[-1][1], TORSO[-1][2]
+ys = [0.00, 0.12, 0.24, 0.33, 0.41, 0.47, 0.505]
+outer, inner = [], []
+for y in ys:
+    rx, rz = tr_at(min(max(y, 0.02), 0.60))
+    outer.append(ring(y, rx + 0.011, rz + 0.011, n, shape=chest))
+    inner.append(ring(y, rx + 0.004, rz + 0.004, n, shape=chest))
+def tank_keep(i, k):
+    side = k in (2, 3, 8, 9)            # emmanchures (côtés)
+    if i <= 2: return True
+    if i == 3: return not side
+    if i == 4: return k in (1, 4, 7, 10) # bretelles avant/arrière
+    if i == 5: return k in (1, 2, 3, 4, 7, 8, 9, 10)   # bretelles sur le dessus des épaules
+    return False
+P.shell(outer, inner, tank_keep, "tank")
+PARTS["tank"] = P.obj()
 
 # ================================================================== BASSIN : jean qui tombe, ceinture, caleçon (origine : hanches)
 P = Part("pelvis")
-n = 10
-pr = [(-0.21, 0.080, 0.130), (-0.16, 0.118, 0.180), (-0.07, 0.132, 0.198), (0.02, 0.128, 0.192), (0.050, 0.126, 0.188),
-      (0.090, 0.124, 0.186), (0.100, 0.112, 0.172), (0.130, 0.108, 0.166), (0.150, 0.104, 0.160)]
-def pelv(i, k):
-    if i == 4: return "belt"
-    if i == 6: return "boxer2"
-    if i >= 5: return "boxer"
-    return "jean"
-P.loft([ring(y, rx, rz, n, rot=math.pi / n) for (y, rx, rz) in pr], pelv, True, True)
-P.box(0.118, 0.140, 0.052, 0.088, -0.03, 0.03, "buckle")
+n = 12
+PR = [(-0.20, 0.072, 0.115), (-0.16, 0.110, 0.172), (-0.08, 0.128, 0.194), (0.00, 0.127, 0.190), (0.07, 0.125, 0.186)]
+P.loft([ring(y, rx, rz, n) for (y, rx, rz) in PR], lambda i, k: "jean", True, False)
+P.loft([ring(y, 0.131, 0.192, n) for y in (0.045, 0.085)], lambda i, k: "belt", True, True)            # ceinture
+for a in (0.0, 1.3, -1.3, math.pi - 0.6, math.pi + 0.6):                                            # passants
+    c, s_ = math.cos(a), math.sin(a)
+    P.box(-0.006, 0.006, 0.035, 0.095, -0.012, 0.012, "jean",
+          xf=lambda p, c=c, s_=s_: (0.134 * c + p[0] * c - p[2] * s_, p[1], 0.196 * s_ + p[0] * s_ + p[2] * c))
+P.box(0.126, 0.142, 0.050, 0.080, -0.026, 0.026, "buckle")
+P.loft([ring(y, 0.118, 0.178, n) for y in (0.085, 0.115)], lambda i, k: "boxer", False, False)         # caleçon qui dépasse
+P.loft([ring(y, 0.116, 0.175, n) for y in (0.115, 0.140)], lambda i, k: "boxer2", False, True)         # élastique
 PARTS["pelvis"] = P.obj()
 
-# ================================================================== JAMBES : jean baggy à plis anguleux
-FOLD = [1.0, 0.92, 1.03, 0.95, 1.01, 0.93, 1.04, 0.96]   # plis verticaux (8 côtés)
-def jean_leg(name, length, r0, r1, stack):
+# ================================================================== JAMBES : jean baggy (plis doux, revers empilés)
+def jean_leg(name, length, r0, r1, hem):
     P = Part(name)
-    n = 8
-    R = []
-    ys = [-0.04, 0.0, 0.05, 0.09, 0.14, 0.26, 0.38, length + 0.04] if stack else [-0.04, 0.12, 0.26, 0.38, length + 0.04]
-    for i, y in enumerate(ys):
-        t = (y + 0.04) / (length + 0.08)
-        r = r0 + (r1 - r0) * t
-        if stack and i in (1, 3): r += 0.018      # plis empilés sur la chaussure
-        R.append([(0.006 + r * 1.04 * FOLD[k] * math.cos(TAU * k / n + math.pi / n), y, r * FOLD[k] * math.sin(TAU * k / n + math.pi / n)) for k in range(n)])
+    n = 12
+    sh = lambda th: 1.0 + 0.035 * math.cos(2 * th) + 0.02 * math.cos(3 * th + 0.5)
+    ys = [-0.03, 0.05, 0.14, 0.24, 0.34, length + 0.04]
+    R = [ring(y, (r0 + (r1 - r0) * (y + 0.03) / (length + 0.07)) * 1.04, r0 + (r1 - r0) * (y + 0.03) / (length + 0.07), n, cx=0.006, shape=sh) for y in ys]
     P.loft(R, lambda i, k: "jean", True, True)
+    if hem:  # bas de jambe qui s'empile sur la chaussure
+        P.loft([ring(y, r * 1.04, r, n, cx=0.006, shape=sh) for (y, r) in ((-0.045, 0.128), (-0.025, 0.138), (0.005, 0.135), (0.020, 0.124))],
+               lambda i, k: "jean", True, True)
+        P.loft([ring(y, r * 1.04, r, n, cx=0.006, shape=sh) for (y, r) in ((0.045, 0.118), (0.062, 0.130), (0.082, 0.126), (0.096, 0.116))],
+               lambda i, k: "jean", True, True)
     return P.obj()
-PARTS["shin"] = jean_leg("shin", LEN["shin"], 0.128, 0.112, True)
+PARTS["shin"] = jean_leg("shin", LEN["shin"], 0.120, 0.112, True)
 PARTS["thigh"] = jean_leg("thigh", LEN["thigh"], 0.112, 0.134, False)
 
-# ================================================================== BRAS
+# ================================================================== BRAS (épaule, biceps, coude, avant-bras, poignet)
 P = Part("upperarm")
-n = 7
-P.loft([ring(-0.03, 0.040, 0.040, n), ring(0.0, 0.056, 0.054, n), ring(0.10, 0.054, 0.048, n, shape=lambda th: 1 + 0.12 * max(0, math.cos(th))),
-        ring(0.20, 0.046, 0.044, n), ring(0.29, 0.042, 0.040, n), ring(0.32, 0.020, 0.020, n)], lambda i, k: "skin", True, True)
+n = 10
+bic = lambda th: 1.0 + 0.10 * max(0.0, math.cos(th)) ** 2
+P.loft([ring(-0.045, 0.030, 0.030, n), ring(-0.020, 0.054, 0.056, n), ring(0.030, 0.060, 0.058, n), ring(0.100, 0.050, 0.046, n, shape=bic),
+        ring(0.180, 0.046, 0.043, n, shape=bic), ring(0.255, 0.040, 0.039, n), ring(0.300, 0.036, 0.036, n), ring(0.320, 0.018, 0.018, n)],
+       lambda i, k: "skin", True, True)
 PARTS["upperarm"] = P.obj()
 P = Part("forearm")
-P.loft([ring(-0.02, 0.030, 0.030, n), ring(0.0, 0.043, 0.042, n), ring(0.08, 0.044, 0.040, n), ring(0.17, 0.036, 0.033, n),
-        ring(0.19, 0.040, 0.037, n), ring(0.24, 0.040, 0.037, n), ring(0.26, 0.031, 0.029, n), ring(0.28, 0.015, 0.015, n)],
-       lambda i, k: "band" if i in (4,) else "skin", True, True)
+P.loft([ring(-0.025, 0.030, 0.030, n), ring(0.000, 0.040, 0.040, n), ring(0.055, 0.046, 0.042, n), ring(0.140, 0.038, 0.034, n),
+        ring(0.215, 0.030, 0.028, n), ring(0.262, 0.028, 0.026, n), ring(0.280, 0.014, 0.014, n)], lambda i, k: "skin", True, True)
+P.loft([ring(y, 0.036, 0.034, n) for y in (0.170, 0.215)], lambda i, k: "band", True, True)            # bracelet éponge
 PARTS["forearm"] = P.obj()
-P = Part("hand")  # poing : paume, rangée de doigts repliés, pouce
-P.box(-0.032, 0.032, 0.000, 0.070, -0.040, 0.040, "skin", taper=0.1)
-P.box(-0.036, 0.036, 0.060, 0.108, -0.044, 0.040, "skin", taper=0.25)
-P.box(0.026, 0.050, 0.030, 0.090, -0.036, 0.030, "skin2", taper=0.3)
-P.box(-0.012, 0.024, 0.020, 0.075, 0.034, 0.062, "skin", taper=0.3)
+P = Part("hand")  # poing façon PS2 : paume, doigts repliés, pouce
+sq = lambda th: 1.0 + 0.12 * abs(math.cos(2 * th))
+P.loft([ring(y, rx, rz, 8, shape=sq) for (y, rx, rz) in ((-0.005, 0.026, 0.034), (0.030, 0.032, 0.044), (0.065, 0.032, 0.046))], lambda i, k: "skin", True, False)
+P.loft([ring(y, rx, rz, 8, cx=cx, shape=sq) for (y, rx, rz, cx) in ((0.060, 0.034, 0.047, 0.004), (0.090, 0.040, 0.046, 0.010), (0.112, 0.030, 0.042, 0.006))],
+       lambda i, k: "skin", True, True)
+P.loft([ring(y, 0.013, 0.014, 6, cx=cx, cz=0.040) for (y, cx) in ((0.020, 0.010), (0.050, 0.026), (0.075, 0.034))], lambda i, k: "skin", True, True)  # pouce
 PARTS["hand"] = P.obj()
 
 # ================================================================== CHAUSSURE façon Vans (origine : cheville)
@@ -354,22 +391,29 @@ for s, yaw in ((1, -0.22), (-1, 0.12)):  # fixations orientées comme les pieds 
 PARTS["board"] = P.obj()
 
 # ------------------------------------------------------------------ export C (normales par face : rendu à facettes)
-ORDER = ["board", "shoe", "shin", "thigh", "pelvis", "torso", "head", "upperarm", "forearm", "hand"]
+ORDER = ["board", "shoe", "shin", "thigh", "pelvis", "torso", "tank", "head", "upperarm", "forearm", "hand"]
 dg = bpy.context.evaluated_depsgraph_get()
 
 def export_part(name):
     ob = PARTS[name]
     me = ob.evaluated_get(dg).to_mesh()
     me.calc_loop_triangles()
+    cn = me.corner_normals
     verts, cols, idx, seen = [], [], [], {}
     for lt in me.loop_triangles:
         rgba = list(me.materials[lt.material_index]["vit_rgba"])
-        n = B2G(lt.normal)
-        for li in lt.loops:
+        us = []
+        if rgba[3] == 250:  # motif du jean : coordonnées cylindriques autour de l'os, sans saut à la couture
+            for li in lt.loops:
+                p = B2G(me.vertices[me.loops[li].vertex_index].co)
+                us.append(math.atan2(p[2], p[0]) / TAU * 6.0)
+            if max(us) - min(us) > 3.0: us = [u + 6.0 if u < 0 else u for u in us]
+        for t, li in enumerate(lt.loops):
+            n = B2G(cn[li].vector)
             p = B2G(me.vertices[me.loops[li].vertex_index].co)
             u = v = 0.0
-            if rgba[3] == 250:  # motif du jean : coordonnées cylindriques autour de l'os
-                u = math.atan2(p[2], p[0]) / TAU * 6.0
+            if rgba[3] == 250:
+                u = us[t]
                 v = p[1] / 0.17
             key = (round(p[0], 4), round(p[1], 4), round(p[2], 4), round(n[0], 3), round(n[1], 3), round(n[2], 3), tuple(rgba), round(u, 3), round(v, 3))
             if key not in seen:
@@ -450,9 +494,11 @@ if RENDER:
         me = PARTS[name].data
         uvl = me.uv_layers.new(name="motif")
         for poly in me.polygons:
-            for li in poly.loop_indices:
+            us = [math.atan2(B2G(me.vertices[me.loops[li].vertex_index].co)[2], B2G(me.vertices[me.loops[li].vertex_index].co)[0]) / TAU * 6.0 for li in poly.loop_indices]
+            if max(us) - min(us) > 3.0: us = [u + 6.0 if u < 0 else u for u in us]
+            for t, li in enumerate(poly.loop_indices):
                 p = B2G(me.vertices[me.loops[li].vertex_index].co)
-                uvl.data[li].uv = (math.atan2(p[2], p[0]) / TAU * 6.0, p[1] / 0.17)
+                uvl.data[li].uv = (us[t], p[1] / 0.17)
     for o in list(PARTS.values()): o.hide_render = True
     place("board", Matrix.Identity(4))
     c = 0.25
@@ -470,6 +516,7 @@ if RENDER:
     neck = hip + tdir * LEN["torso"]
     th = G(math.cos(0.35), 0, math.sin(0.35))
     place("torso", basis(hip, neck, th, LEN["torso"]))
+    place("tank", basis(hip, neck, th, LEN["torso"]))
     place("head", Matrix.Translation(neck) @ Matrix.Rotation(-0.85, 4, "Y") @ Matrix.Rotation(-0.12, 4, "Z"))
     tx = (th - tdir * th.dot(tdir)).normalized(); tz = tx.cross(tdir)
     chest = hip + tdir * (LEN["torso"] - 0.10)

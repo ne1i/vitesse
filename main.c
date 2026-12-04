@@ -1356,7 +1356,9 @@ static void DrawRider(Vector3 pos, float psi, float pitch, float lean, Pose ps, 
     Vector3 pup = Vector3Normalize(Vector3Lerp(V3(0, 1, 0), tdir, 0.35f));
     DrawPart(RP_PELVIS, MBone(pel, Vector3Add(pel, Vector3Scale(pup, 0.2f)), V3(1, 0, 0), 0.2f, 1), tint);
     Vector3 neck = Vector3Add(pel, Vector3Scale(tdir, RIG_TORSO));
-    DrawPart(RP_TORSO, MBone(pel, neck, thint, RIG_TORSO, 1), tint);
+    Matrix mtorso = MBone(pel, neck, thint, RIG_TORSO, 1);
+    DrawPart(RP_TORSO, mtorso, tint);
+    DrawPart(RP_TANK, mtorso, tint);   // marcel : vêtement à part, porté par le torse
     Vector3 tx = Vector3Normalize(Vector3Subtract(thint, Vector3Scale(tdir, Vector3DotProduct(thint, tdir))));
     Vector3 tz = Vector3CrossProduct(tx, tdir);
     // tête : reste à peu près droite, regarde vers le nez de la planche (la pente)
