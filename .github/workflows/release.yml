@@ -17,6 +17,7 @@ jobs:
 
       - name: Build
         run: |
+          echo "${{ github.run_number }}" > BUILD && git add -f BUILD   # numéro de version inscrit dans l'exécutable
           mkdir out
           install -m755 "$(nix build .#portable --no-link --print-out-paths)/bin/vitesse-linux-x86_64" out/
           install -m755 "$(nix build .#windows --no-link --print-out-paths)/bin/vitesse.exe" out/vitesse-windows.exe

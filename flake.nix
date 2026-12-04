@@ -8,6 +8,9 @@
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAll = f: nixpkgs.lib.genAttrs systems (s: f nixpkgs.legacyPackages.${s});
       cflags = "-O2 -std=gnu17 -Wall -Wextra -Wno-missing-field-initializers";
+      # numéro de release (fichier BUILD écrit par la CI), 0 en local ; active la mise à jour automatique
+      build = if builtins.pathExists ./BUILD then nixpkgs.lib.strings.trim (builtins.readFile ./BUILD) else "0";
+      updater = "-DVITESSE_UPDATER=1 -DVITESSE_BUILD=${build}";
       gameSrc = pkgs: pkgs.lib.fileset.toSource {
         root = ./.;
         fileset = pkgs.lib.fileset.unions [ ./main.c ./icon.svg ./glibc_compat.h ];
@@ -80,7 +83,7 @@
             nativeBuildInputs = [ pkgs.patchelf ];
             NIX_DONT_SET_RPATH = true; # aucun chemin /nix/store dans le binaire
             buildPhase = ''
-              $CC ${cflags} -include glibc_compat.h -o vitesse main.c -I${rlLinux}/include ${rlLinux}/lib/libraylib.a \
+              $CC ${cflags} ${updater} -include glibc_compat.h -o vitesse main.c -I${rlLinux}/include ${rlLinux}/lib/libraylib.a \
                 -lm -ldl -lpthread -static-libgcc
             '';
             installPhase = ''
@@ -98,8 +101,8 @@
             version = "0.1";
             src = gameSrc pkgs;
             buildPhase = ''
-              $CC ${cflags} -o vitesse.exe main.c -I${rlWin}/include ${rlWin}/lib/libraylib.a \
-                -lopengl32 -lgdi32 -lwinmm -luser32 -lshell32 -static -mwindows
+              $CC ${cflags} ${updater} -o vitesse.exe main.c -I${rlWin}/include ${rlWin}/lib/libraylib.a \
+                -lopengl32 -lgdi32 -lwinmm -luser32 -lshell32 -lurlmon -static -mwindows
             '';
             installPhase = ''
               install -Dm755 vitesse.exe $out/bin/vitesse.exe
