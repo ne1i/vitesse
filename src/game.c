@@ -87,15 +87,17 @@ static void ResetRun(bool countdown) {
 
 static Input ReadInput(void) {
     Input in = { 0 };
-    in.left = IsKeyDown(KEY_A) || IsKeyDown(KEY_Q) || IsKeyDown(KEY_LEFT);
-    in.right = IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT);
-    in.up = IsKeyDown(KEY_W) || IsKeyDown(KEY_Z) || IsKeyDown(KEY_UP);
-    in.upPressed = IsKeyPressed(KEY_W) || IsKeyPressed(KEY_Z) || IsKeyPressed(KEY_UP);
-    in.down = IsKeyDown(KEY_S) || IsKeyDown(KEY_DOWN);
-    in.boost = IsKeyDown(KEY_SPACE);
-    in.drift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
-    in.gH = IsKeyDown(KEY_H); in.gJ = IsKeyDown(KEY_J);
-    in.kPressed = IsKeyPressed(KEY_K); in.lPressed = IsKeyPressed(KEY_L);
+    // Q/D tourner (A sur QWERTY), Z/S en l'air : tangage (W sur QWERTY), S au sol : aéro + collé
+    in.left = IsKeyDown(KEY_A) || IsKeyDown(KEY_Q);
+    in.right = IsKeyDown(KEY_D);
+    in.up = IsKeyDown(KEY_W) || IsKeyDown(KEY_Z);
+    in.down = IsKeyDown(KEY_S);
+    in.upPressed = IsKeyPressed(KEY_SPACE);                                      // Espace : ollie
+    in.boost = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);         // Maj : boost
+    in.drift = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);     // Ctrl : drift
+    // flèches : tricks (← Mute, ↓ Indy, ↑ spin, → flip)
+    in.gH = IsKeyDown(KEY_LEFT); in.gJ = IsKeyDown(KEY_DOWN);
+    in.kPressed = IsKeyPressed(KEY_UP); in.lPressed = IsKeyPressed(KEY_RIGHT);
     return in;
 }
 
@@ -252,6 +254,51 @@ static void DrawPopups(void) {
     }
 }
 
+// touche dessinée façon clavier ; renvoie sa largeur
+static int DrawKey(const char *label, int x, int y, int h) {
+    int fs = h * 52 / 100;
+    int w = MeasureTextF(label, fs) + h * 6 / 10;
+    if (w < h) w = h;
+    DrawRectangleRounded((Rectangle){ (float)x, (float)y + 3, (float)w, (float)h }, 0.25f, 6, (Color){ 120, 130, 150, 255 });
+    DrawRectangleRounded((Rectangle){ (float)x, (float)y, (float)w, (float)h }, 0.25f, 6, (Color){ 244, 246, 250, 255 });
+    DrawTextF(label, x + (w - MeasureTextF(label, fs)) / 2, y + (h - fs) / 2 - 1, fs, (Color){ 28, 32, 44, 255 });
+    return w;
+}
+// une touche ; jetons spéciaux HAUT BAS GAUCHE DROITE : flèches dessinées. draw = false : largeur seulement
+static int DrawKeyTok(const char *tok, int x, int y, int h, bool draw) {
+    int ar = !strcmp(tok, "HAUT") ? 1 : !strcmp(tok, "BAS") ? 2 : !strcmp(tok, "GAUCHE") ? 3 : !strcmp(tok, "DROITE") ? 4 : 0;
+    if (!ar) return draw ? DrawKey(tok, x, y, h) : (int)fmaxf(h, MeasureTextF(tok, h * 52 / 100) + h * 6 / 10);
+    if (draw) {
+        DrawKey(" ", x, y, h);
+        Vector2 c = { x + h * 0.5f, y + h * 0.5f - 1 }; float r = h * 0.2f;
+        Vector2 a, b, d;
+        if (ar == 1) { a = (Vector2){ c.x, c.y - r }; b = (Vector2){ c.x - r, c.y + r * 0.7f }; d = (Vector2){ c.x + r, c.y + r * 0.7f }; }
+        else if (ar == 2) { a = (Vector2){ c.x, c.y + r }; b = (Vector2){ c.x + r, c.y - r * 0.7f }; d = (Vector2){ c.x - r, c.y - r * 0.7f }; }
+        else if (ar == 3) { a = (Vector2){ c.x - r, c.y }; b = (Vector2){ c.x + r * 0.7f, c.y + r }; d = (Vector2){ c.x + r * 0.7f, c.y - r }; }
+        else { a = (Vector2){ c.x + r, c.y }; b = (Vector2){ c.x - r * 0.7f, c.y - r }; d = (Vector2){ c.x - r * 0.7f, c.y + r }; }
+        Color k = { 28, 32, 44, 255 };
+        DrawTriangle(a, b, d, k); DrawTriangle(a, d, b, k);
+    }
+    return h;
+}
+// suite de touches : "HAUT HAUT", "GAUCHE + BAS", "HAUT > DROITE" ; renvoie la largeur
+static int DrawKeySeq(const char *seq, int x, int y, int h, bool draw) {
+    char buf[64]; snprintf(buf, sizeof buf, "%s", seq);
+    int cx = x;
+    for (char *tok = strtok(buf, " "); tok; tok = strtok(NULL, " ")) {
+        if (!strcmp(tok, "+") || !strcmp(tok, ">")) {
+            const char *sep = tok[0] == '>' ? "puis" : "+";
+            int fs = h * 45 / 100;
+            if (draw) DrawTextF(sep, cx + 4, y + (h - fs) / 2, fs, (Color){ 220, 230, 250, 255 });
+            cx += MeasureTextF(sep, fs) + 10;
+        } else {
+            int w = DrawKeyTok(tok, cx, y, h, draw);
+            cx += w + 6;
+        }
+    }
+    return cx - x;
+}
+
 static void DrawHUD(void) {
     int W = GetScreenWidth(), Hh = GetScreenHeight();
     float spd = PlayerSpeed(&P);
@@ -267,7 +314,7 @@ static void DrawHUD(void) {
     Color mc = P.meter >= 0.999f ? ((int)(GetTime() * 8) % 2 ? (Color){ 0, 255, 255, 255 } : WHITE) : (Color){ 0, 190, 255, 255 };
     DrawRectangle(bx, by, (int)(bw * P.meter), 18, mc);
     for (int i = 1; i < 4; i++) DrawRectangle(bx + bw * i / 4 - 1, by, 2, 18, (Color){ 0, 0, 0, 120 });
-    DrawTextShadow("BOOST [ESPACE]", bx, by - 22, 18, WHITE);
+    DrawTextShadow("BOOST [MAJ]", bx, by - 22, 18, WHITE);
     if (P.drift) {
         bool charging = !P.boosting && P.driftTime > 0.35f;
         const char *dt_ = charging ? "DRIFT - CHARGE" : "DRIFT";
@@ -284,10 +331,20 @@ static void DrawHUD(void) {
         DrawTextShadow(TextFormat("Reussis : %d    Chutes : %d", tricksLanded, tricksCrashed), x, y, 18, WHITE); y += lh;
         if (lastLandErr >= 0) DrawTextShadow(TextFormat("Dernier atterrissage : %.0f deg", lastLandErr), x, y, 18, LandColor(lastLandErr));
         y += lh + 8;
-        DrawTextShadow("H Mute   J Indy   H+J Truck Driver", x, y, 18, (Color){ 200, 220, 255, 255 }); y += lh;
-        DrawTextShadow("K spin 180 (Q+K = BS)   L flip", x, y, 18, (Color){ 200, 220, 255, 255 }); y += lh;
-        DrawTextShadow("K L Rodeo   L K Misty   K K Spin 360", x, y, 18, (Color){ 200, 220, 255, 255 }); y += lh;
-        DrawTextShadow("K K L L Double Cork 900   KKKLL 1080", x, y, 18, (Color){ 200, 220, 255, 255 }); y += lh;
+        static const char *help[4][6] = {   // paires touches / nom, par ligne
+            { "GAUCHE", "Mute", "BAS", "Indy", "GAUCHE + BAS", "Truck Driver" },
+            { "HAUT", "spin 180", "Q + HAUT", "backside", "DROITE", "flip" },
+            { "HAUT DROITE", "Rodeo", "DROITE HAUT", "Misty", "HAUT HAUT", "360" },
+            { "HAUT HAUT DROITE DROITE", "Cork 900", "HAUT HAUT HAUT DROITE DROITE", "1080", NULL, NULL },
+        };
+        for (int r = 0; r < 4; r++, y += lh) {
+            int hx = x;
+            for (int k = 0; k < 6 && help[r][k]; k += 2) {
+                hx += DrawKeySeq(help[r][k], hx, y - 1, 20, true) + 2;
+                DrawTextShadow(help[r][k + 1], hx, y, 18, (Color){ 200, 220, 255, 255 });
+                hx += MeasureTextF(help[r][k + 1], 18) + 16;
+            }
+        }
         DrawTextShadow("Z/S en l'air : aligner avec la pente", x, y, 18, (Color){ 200, 220, 255, 255 });
     } else {
     // chrono
@@ -359,34 +416,6 @@ static void DrawHUD(void) {
     }
 }
 
-// touche dessinée façon clavier ; renvoie sa largeur
-static int DrawKey(const char *label, int x, int y, int h) {
-    int fs = h * 52 / 100;
-    int w = MeasureTextF(label, fs) + h * 6 / 10;
-    if (w < h) w = h;
-    DrawRectangleRounded((Rectangle){ (float)x, (float)y + 3, (float)w, (float)h }, 0.25f, 6, (Color){ 120, 130, 150, 255 });
-    DrawRectangleRounded((Rectangle){ (float)x, (float)y, (float)w, (float)h }, 0.25f, 6, (Color){ 244, 246, 250, 255 });
-    DrawTextF(label, x + (w - MeasureTextF(label, fs)) / 2, y + (h - fs) / 2 - 1, fs, (Color){ 28, 32, 44, 255 });
-    return w;
-}
-// suite de touches : "K K", "H + J", "K > L" ; renvoie la largeur
-static int DrawKeySeq(const char *seq, int x, int y, int h, bool draw) {
-    char buf[64]; snprintf(buf, sizeof buf, "%s", seq);
-    int cx = x;
-    for (char *tok = strtok(buf, " "); tok; tok = strtok(NULL, " ")) {
-        if (!strcmp(tok, "+") || !strcmp(tok, ">")) {
-            const char *sep = tok[0] == '>' ? "puis" : "+";
-            int fs = h * 45 / 100;
-            if (draw) DrawTextF(sep, cx + 4, y + (h - fs) / 2, fs, (Color){ 220, 230, 250, 255 });
-            cx += MeasureTextF(sep, fs) + 10;
-        } else {
-            int w = draw ? DrawKey(tok, cx, y, h) : (int)fmaxf(h, MeasureTextF(tok, h * 52 / 100) + h * 6 / 10);
-            cx += w + 6;
-        }
-    }
-    return cx - x;
-}
-
 static void DrawMenu(void) {
     int W = GetScreenWidth(), Hh = GetScreenHeight();
     DrawRectangleGradientV(0, 0, W, Hh, (Color){ 8, 16, 34, 170 }, (Color){ 8, 16, 34, 90 });
@@ -410,8 +439,8 @@ static void DrawMenu(void) {
     DrawRectangleRounded((Rectangle){ (float)px, (float)py, (float)pw, (float)ph }, 0.08f, 6, (Color){ 10, 14, 26, 175 });
     DrawTextF("Contrôles", px + 24, py + 14, 22, (Color){ 255, 200, 80, 255 });
     struct { const char *keys, *what; } ctl[6] = {
-        { "Q D", "tourner" }, { "Z", "sauter (ollie)" }, { "S", "position aéro, collé au sol" },
-        { "Maj", "drift : charge le boost" }, { "Espace", "boost" }, { "R", "recommencer" },
+        { "Q D", "tourner" }, { "Espace", "sauter (ollie)" }, { "S", "position aéro, collé au sol" },
+        { "Ctrl", "drift : charge le boost" }, { "Maj", "boost" }, { "R", "recommencer" },
     };
     for (int i = 0; i < 6; i++) {
         int cx = px + 24 + (i % 2) * 460, cy = py + 50 + (i / 2) * 46;

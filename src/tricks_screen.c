@@ -1,15 +1,15 @@
 // ================================================================ Écran des tricks : démos animées en 3D
-typedef struct { char key; float t0, t1; } DemoEv;   // 'K' spin, 'B' spin backside (Q+K), 'L' flip, 'H' / 'J' grab tenu de t0 à t1
+typedef struct { char key; float t0, t1; } DemoEv;   // 'K' spin (↑), 'B' spin backside (Q+↑), 'L' flip (→), 'H' (←) / 'J' (↓) grab tenu de t0 à t1
 typedef struct { const char *name, *keys, *desc; float air; DemoEv ev[6]; int nev; } TrickDemo;
 static const TrickDemo DEMOS[] = {
-    { "Mute", "H", "Main avant sur la carre. Garde H appuyé.", 1.7f, { { 'H', 0.15f, 1.35f } }, 1 },
-    { "Indy", "J", "Main arrière sur la carre. Garde J appuyé.", 1.7f, { { 'J', 0.15f, 1.35f } }, 1 },
-    { "Truck Driver", "H + J", "Les deux mains en même temps.", 1.7f, { { 'H', 0.15f, 1.35f }, { 'J', 0.15f, 1.35f } }, 2 },
-    { "360", "K K", "Chaque K = 180°. Avec Q : backside.", 1.6f, { { 'K', 0.15f, 0 }, { 'K', 0.21f, 0 } }, 2 },
-    { "Backflip", "L", "Un flip arrière, bien droit.", 1.6f, { { 'L', 0.15f, 0 } }, 1 },
-    { "Rodeo 540", "K > L", "Rotation puis flip : désaxé.", 1.7f, { { 'K', 0.15f, 0 }, { 'L', 0.21f, 0 } }, 2 },
-    { "Misty 540", "L > K", "Flip puis rotation.", 1.7f, { { 'L', 0.15f, 0 }, { 'K', 0.21f, 0 } }, 2 },
-    { "Double Cork 1080", "K K K L L", "Le gros morceau : il faut un grand saut.", 2.05f,
+    { "Mute", "GAUCHE", "Main avant sur la carre. Garde la flèche gauche appuyée.", 1.7f, { { 'H', 0.15f, 1.35f } }, 1 },
+    { "Indy", "BAS", "Main arrière sur la carre. Garde la flèche bas appuyée.", 1.7f, { { 'J', 0.15f, 1.35f } }, 1 },
+    { "Truck Driver", "GAUCHE + BAS", "Les deux mains en même temps.", 1.7f, { { 'H', 0.15f, 1.35f }, { 'J', 0.15f, 1.35f } }, 2 },
+    { "360", "HAUT HAUT", "Chaque flèche haut = 180°. Avec Q : backside.", 1.6f, { { 'K', 0.15f, 0 }, { 'K', 0.21f, 0 } }, 2 },
+    { "Backflip", "DROITE", "Un flip arrière, bien droit.", 1.6f, { { 'L', 0.15f, 0 } }, 1 },
+    { "Rodeo 540", "HAUT > DROITE", "Rotation puis flip : désaxé.", 1.7f, { { 'K', 0.15f, 0 }, { 'L', 0.21f, 0 } }, 2 },
+    { "Misty 540", "DROITE > HAUT", "Flip puis rotation.", 1.7f, { { 'L', 0.15f, 0 }, { 'K', 0.21f, 0 } }, 2 },
+    { "Double Cork 1080", "HAUT HAUT HAUT DROITE DROITE", "Le gros morceau : il faut un grand saut.", 2.05f,
       { { 'K', 0.15f, 0 }, { 'K', 0.21f, 0 }, { 'K', 0.27f, 0 }, { 'L', 0.33f, 0 }, { 'L', 0.39f, 0 } }, 5 },
 };
 #define NUM_DEMOS ((int)(sizeof DEMOS / sizeof DEMOS[0]))

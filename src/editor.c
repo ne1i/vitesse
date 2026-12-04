@@ -124,23 +124,8 @@ static float EdWrap(const char *t, float x, float y, int size, float maxw, float
     if (line[0] && y + size <= bottom) { DrawTextF(line, (int)x, (int)y, size, c); y += size + 4; }
     return y;
 }
-// touche (DrawKey) ; jetons spéciaux HAUT BAS GAUCHE DROITE : flèches dessinées
-static int EdKey1(const char *tok, int x, int y, int h, bool draw) {
-    int ar = !strcmp(tok, "HAUT") ? 1 : !strcmp(tok, "BAS") ? 2 : !strcmp(tok, "GAUCHE") ? 3 : !strcmp(tok, "DROITE") ? 4 : 0;
-    if (!ar) return draw ? DrawKey(tok, x, y, h) : (int)fmaxf(h, MeasureTextF(tok, h * 52 / 100) + h * 6 / 10);
-    if (draw) {
-        DrawKey(" ", x, y, h);
-        Vector2 c = { x + h * 0.5f, y + h * 0.5f - 1 }; float r = h * 0.2f;
-        Vector2 a, b, d;
-        if (ar == 1) { a = (Vector2){ c.x, c.y - r }; b = (Vector2){ c.x - r, c.y + r * 0.7f }; d = (Vector2){ c.x + r, c.y + r * 0.7f }; }
-        else if (ar == 2) { a = (Vector2){ c.x, c.y + r }; b = (Vector2){ c.x + r, c.y - r * 0.7f }; d = (Vector2){ c.x - r, c.y - r * 0.7f }; }
-        else if (ar == 3) { a = (Vector2){ c.x - r, c.y }; b = (Vector2){ c.x + r * 0.7f, c.y + r }; d = (Vector2){ c.x + r * 0.7f, c.y - r }; }
-        else { a = (Vector2){ c.x + r, c.y }; b = (Vector2){ c.x - r * 0.7f, c.y - r }; d = (Vector2){ c.x - r * 0.7f, c.y + r }; }
-        Color k = { 28, 32, 44, 255 };
-        DrawTriangle(a, b, d, k); DrawTriangle(a, d, b, k);
-    }
-    return h;
-}
+// touche : DrawKeyTok (game.c), flèches comprises
+static int EdKey1(const char *tok, int x, int y, int h, bool draw) { return DrawKeyTok(tok, x, y, h, draw); }
 // suite de touches : "Ctrl + Z", "HAUT BAS", "Maj + F5" ; renvoie la largeur
 static int EdKeys(const char *seq, int x, int y, int h, bool draw) {
     char buf[64]; snprintf(buf, sizeof buf, "%s", seq);
