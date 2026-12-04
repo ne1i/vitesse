@@ -122,9 +122,20 @@ int main(int argc, char **argv) {
     }
     // debug : VITESSE_EDITORSHOT=dossier -> captures de l'éditeur (fonction fournie par editor.c)
     if (getenv("VITESSE_EDITORSHOT")) { EditorDebugShots(getenv("VITESSE_EDITORSHOT")); quit = true; }
+    // plein écran (fenêtre sans bord à la taille de l'écran) dès le lancement ; F11 bascule ; pas en mode capture
+    if (!quit && !shotDir && !getenv("VITESSE_WINDOWED")) ToggleBorderlessWindowed();
+    float mouseIdle = 0;
     while (!WindowShouldClose() && !quit) {
         float dt = GetFrameTime();
         if (dt > 0.05f) dt = 0.05f;
+        if (IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
+        // curseur : toujours caché en course ; ailleurs, caché après 2 s sans bouger la souris (jamais dans l'éditeur)
+        Vector2 md = GetMouseDelta();
+        if (md.x != 0 || md.y != 0 || IsMouseButtonDown(MOUSE_BUTTON_LEFT) || IsMouseButtonDown(MOUSE_BUTTON_RIGHT) || GetMouseWheelMove() != 0) mouseIdle = 0;
+        else mouseIdle += GetFrameTime();
+        bool hideCur = state == ST_COUNT || state == ST_RUN || (state != ST_EDITOR && mouseIdle > 2.0f);
+        if (hideCur && !IsCursorHidden()) HideCursor();
+        else if (!hideCur && IsCursorHidden()) ShowCursor();
         Input in = ReadInput();
         if (shotDir) {
             dt = 1.0f / 60; frame++;
