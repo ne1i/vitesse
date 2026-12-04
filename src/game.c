@@ -11,8 +11,13 @@ static Camera3D cam;
 static float camOffY = 2, fovS = 60;
 static float ghostTime = 0;
 static unsigned int curTrackHash = 0;
+static int menuTrack = 0;                  // dernière piste choisie dans le menu (curTrack peut valoir CUSTOM_TRACK)
+static unsigned int loadedLevelHash = 0;   // empreinte de curLevel quand T a été construite depuis lui
+static bool editorTesting;                 // défini (initialisé) dans editor.c
 static void FinalizeReplay(void);
 static void StartRecording(void);
+// nom affiché de la piste en cours (niveau joueur : son nom)
+static const char *CurTrackName(void) { return curTrack == CUSTOM_TRACK ? curLevel.name : T.name; }
 
 static void LoadTrack(int i) {
     if (T.loaded) {
@@ -21,7 +26,10 @@ static void LoadTrack(int i) {
         T.loaded = false;
     }
     if (i == TRAINING) { TrackTraining(); bestG.has = false; bestG.n = 0; }
-    else if (i == CUSTOM_TRACK) { LvBuildTrack(&curLevel); bestG.has = false; bestG.n = 0; }   // niveau joueur (curLevel)
+    else if (i == CUSTOM_TRACK) {   // niveau joueur (curLevel) : record et fantôme propres au niveau (pas en test)
+        LvBuildTrack(&curLevel); loadedLevelHash = LvHash(&curLevel);
+        if (editorTesting) { bestG.has = false; bestG.n = 0; } else LoadSave(CUSTOM_TRACK);
+    }
     else { TRACKS[i](); LoadSave(i); }
     loadedTrack = i;
     // empreinte grossière de la piste (arrondie : identique sous Linux et Windows)
@@ -52,7 +60,11 @@ static void ResetSnow(void) {
 
 static void ResetRun(bool countdown) {
     FinalizeReplay();
-    if (loadedTrack != curTrack) LoadTrack(curTrack);
+    if (curTrack == CUSTOM_TRACK) {   // niveau joueur : reconstruit s'il a changé (éditeur), sinon recharge juste le record
+        if (loadedTrack != curTrack || LvHash(&curLevel) != loadedLevelHash) LoadTrack(curTrack);
+        else if (editorTesting) { bestG.has = false; bestG.n = 0; }
+        else LoadSave(CUSTOM_TRACK);
+    } else if (loadedTrack != curTrack) LoadTrack(curTrack);
     for (int i = 0; i < T.nobj; i++) T.obj[i].used = T.obj[i].passed = false;
     for (int i = 0; i < T.ntree; i++) T.tree[i].hit = false;
     memset(&P, 0, sizeof P);
@@ -281,7 +293,8 @@ static void DrawHUD(void) {
     // chrono
     float t = state == ST_FINISH ? finishTime : runTime;
     DrawTextShadow(FmtTime(t), 20, 16, 44, WHITE);
-    DrawTextShadow(TextFormat("RECORD %s", bestG.has ? FmtTime(bestG.best) : "--:--.---"), 22, 64, 20, (Color){ 220, 230, 255, 255 });
+    if (editorTesting) DrawTextShadow("TEST DU NIVEAU   (ECHAP : retour a l'editeur)", 22, 64, 20, (Color){ 255, 200, 80, 255 });
+    else DrawTextShadow(TextFormat("RECORD %s", bestG.has ? FmtTime(bestG.best) : "--:--.---"), 22, 64, 20, (Color){ 220, 230, 255, 255 });
     if (splitShow > 0) {
         Color c = splitDelta <= 0 ? (Color){ 80, 255, 120, 255 } : (Color){ 255, 80, 80, 255 };
         DrawTextShadow(TextFormat("%+.3f", splitDelta), 22, 90, 32, c);
@@ -301,7 +314,7 @@ static void DrawHUD(void) {
         DrawCircle(px + (int)(pw * gf), py + 4, 6, (Color){ 120, 200, 255, 220 });
     }
     DrawCircle(px + (int)(pw * prog), py + 4, 7, WHITE);
-    DrawTextCS(T.name, W / 2, py + 14, 16, (Color){ 230, 235, 255, 220 });
+    DrawTextCS(CurTrackName(), W / 2, py + 14, 16, (Color){ 230, 235, 255, 220 });
     }
     if (P.offTrack) {
         float bl = 0.5f + 0.5f * sinf((float)GetTime() * 18);
@@ -406,11 +419,11 @@ static void DrawMenu(void) {
         DrawTextF(ctl[i].what, cx + w + 14, cy + 6, 22, WHITE);
     }
     // navigation
-    struct { const char *k, *what; } nav[4] = { { "Entrée", "jouer" }, { "T", "tricks et figures" }, { "Tab", "replays" }, { "Échap", "quitter" } };
+    struct { const char *k, *what; } nav[5] = { { "Entrée", "jouer" }, { "T", "tricks et figures" }, { "Tab", "replays" }, { "N", "mes niveaux" }, { "Échap", "quitter" } };
     int tot = 0;
-    for (int i = 0; i < 4; i++) tot += DrawKeySeq(nav[i].k, 0, 0, 34, false) + 12 + MeasureTextF(nav[i].what, 22) + 40;
+    for (int i = 0; i < 5; i++) tot += DrawKeySeq(nav[i].k, 0, 0, 34, false) + 12 + MeasureTextF(nav[i].what, 22) + 40;
     int nx = W / 2 - (tot - 40) / 2, ny = Hh - 62;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         nx += DrawKeySeq(nav[i].k, nx, ny, 34, true) + 12;
         DrawTextF(nav[i].what, nx, ny + 6, 22, i == 1 ? (Color){ 255, 200, 80, 255 } : WHITE);
         nx += MeasureTextF(nav[i].what, 22) + 40;

@@ -22,7 +22,26 @@ static const char *SaveDir(void) {
     MakeDirectory(dir); // crée aussi les dossiers parents
     return dir;
 }
-static const char *SavePath(int t) { return TextFormat("%s/piste%d.sav", SaveDir(), t + 1); }
+// records des niveaux joueurs : un fichier par niveau, nommé d'après son empreinte (LvHash), même format
+static const char *LevelSavePath(unsigned int hash) {
+    static char dir[1100] = { 0 };
+    if (!dir[0]) { snprintf(dir, sizeof dir, "%s/records-niveaux", SaveDir()); MakeDirectory(dir); }
+    return TextFormat("%s/%08x.sav", dir, hash);
+}
+static const char *SavePath(int t) {
+    if (t == CUSTOM_TRACK) return LevelSavePath(LvHash(&curLevel));
+    return TextFormat("%s/piste%d.sav", SaveDir(), t + 1);
+}
+// record enregistré pour un niveau joueur (-1 si aucun)
+static float LevelBestTime(unsigned int hash) {
+    float b = -1;
+    FILE *f = fopen(LevelSavePath(hash), "rb");
+    if (!f) return -1;
+    int magic = 0;
+    if (!(fread(&magic, 4, 1, f) == 1 && magic == 0x56545331 && fread(&b, 4, 1, f) == 1 && b > 0)) b = -1;
+    fclose(f);
+    return b;
+}
 static void LoadSave(int t) {
     bestG.has = false; bestG.n = 0;
     FILE *f = fopen(SavePath(t), "rb");

@@ -4,12 +4,18 @@
 //   | i64 date (unix) | u8 images/s | u32 nb images | u32 nb événements | u32 taille brute | u32 taille compressée
 //   | u32 somme de contrôle (FNV-1a des données brutes) | données
 // Données : images (33 octets en v3, 28 en v1/v2, valeurs quantifiées) puis événements (f32 t, rgb, u8 len, texte).
+// v4 (niveaux des joueurs seulement ; les pistes officielles s'écrivent toujours en v3) : drapeau 4 = niveau joueur
+//   (octet piste = 255), en-tête suivi de u8 longueur + nom du niveau (UTF-8), et données suivies de
+//   u32 longueur + texte du niveau (.vniv, LvSerialize) : le replay est autonome (niveau modifié, supprimé ou partagé).
 #define REP_HZ 30
 #define REP_MAX (REP_HZ * 600)          // 10 minutes max par replay
 #define REP_MAX_EV 2048
 #define REP_KEEP 10                      // dernières courses conservées
-#define REP_VERSION 3                    // v2 : 6 pistes (l'entraînement passe de l'indice 3 à 6)
+#define REP_VERSION 4                    // v2 : 6 pistes (l'entraînement passe de l'indice 3 à 6)
                                          // v3 : + état lissé de l'animation (tuckK, airK, boostK, squash) : pose 1:1
+                                         // v4 : niveaux des joueurs (texte du niveau embarqué)
+#define REP_VERSION_OFFICIAL 3           // version écrite pour les pistes officielles (lisibles par les anciens jeux)
+#define REP_FL_CUSTOM 4
 #define REP_FRAME_BYTES_V2 28
 #define REP_FRAME_BYTES 33
 static const char *TRACK_TITLES[NUM_MENU] = { "1 - INITIATION", "2 - COULOIR", "3 - VERTIGE", "4 - CANYON", "5 - ARCHIPEL", "6 - NEON", "ENTRAINEMENT" };
@@ -19,13 +25,45 @@ typedef struct { float s, x, y, a, pitch, lean, spin, flip, speed, meter, crouch
                  float tuckK, airK, boostK, squash; } RFrame; // v3 : animation telle qu'affichée en jeu
 enum { RF_TUCK = 1, RF_BOOST = 2, RF_DRIFT = 4, RF_AIR = 8, RF_FLIPDIAG = 16, RF_OFF = 32 };
 typedef struct { float t; Color c; char text[48]; } REvent;
-typedef struct { int track; bool finished; float finishTime, duration; unsigned int trackHash; long long date; int nframes, nevents; int version; } RHeader;
+typedef struct { int track; bool finished; float finishTime, duration; unsigned int trackHash; long long date; int nframes, nevents; int version;
+                 char levelName[LV_NAME]; } RHeader;   // levelName : niveau joueur (track == CUSTOM_TRACK)
+// titre / préfixe de fichier de la piste d'un replay (protège les tableaux de taille NUM_MENU)
+static const char *TrackTitle(const RHeader *h) {
+    if (h->track == CUSTOM_TRACK) return h->levelName[0] ? h->levelName : "Niveau sans nom";
+    return h->track >= 0 && h->track < NUM_MENU ? TRACK_TITLES[h->track] : "?";
+}
+// nom de fichier sûr (Windows : pas de <>:"/\|?*, ni de caractère de contrôle ; ASCII seulement)
+static void SafeFileName(const char *in, char *out, int n) {
+    int k = 0;
+    for (const unsigned char *c = (const unsigned char *)in; *c && k < n - 1; c++) {
+        unsigned char ch = *c;
+        if (ch == 0xC3 && c[1] >= 0x80 && c[1] < 0xC0) {   // lettre accentuée latine (é, à, ç...) : lettre sans accent
+            static const char L1[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo_ouuuuyty";
+            ch = (unsigned char)L1[c[1] - 0x80]; c++;
+        }
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-') out[k++] = (char)ch;
+        else if (ch >= 0x80 && (ch & 0xC0) == 0x80) continue;          // suite d'un caractère UTF-8 : ignorée
+        else if (k > 0 && out[k - 1] != '_') out[k++] = '_';
+    }
+    while (k > 0 && out[k - 1] == '_') k--;
+    out[k] = 0;
+    if (!k) snprintf(out, n, "niveau");
+}
+static const char *TrackFileTag(const RHeader *h) {
+    static char b[64];
+    if (h->track != CUSTOM_TRACK) return h->track >= 0 && h->track < NUM_MENU ? TRACK_FILE[h->track] : "Piste";
+    char s[40]; SafeFileName(h->levelName, s, sizeof s);
+    snprintf(b, sizeof b, "Niveau-%s", s);
+    return b;
+}
 
 static RFrame recR[REP_MAX]; static int nRecR = 0;
 static REvent recE[REP_MAX_EV]; static int nRecE = 0;
 static bool recActive = false, recFinished = false;
 static float repTime = 0, recFinishTime = 0;
 static int recTrackIdx = 0; static unsigned int recHash = 0;
+static char recLevelText[LV_TEXT_MAX]; static int recLevelLen = 0;   // niveau joueur enregistré (texte .vniv)
+static char recLevelName[LV_NAME] = "";
 static char lastReplayPath[1200] = "";
 static char statusMsg[600] = ""; static float statusT = 0;
 static void Status(const char *m) { snprintf(statusMsg, sizeof statusMsg, "%s", m); statusT = 5; }
@@ -60,8 +98,10 @@ static unsigned int Fnv1a(const unsigned char *d, int n) {
 }
 static float WrapDeg(float d) { d = fmodf(d, 360.0f); if (d > 180) d -= 360; if (d < -180) d += 360; return d; }
 
-static bool WriteReplayFile(const char *path, const RHeader *h, const RFrame *fr, const REvent *ev) {
+// lvText/lvLen : texte du niveau joueur (h->track == CUSTOM_TRACK) ; ignorés pour les pistes officielles
+static bool WriteReplayFile(const char *path, const RHeader *h, const RFrame *fr, const REvent *ev, const char *lvText, int lvLen) {
     Buf pl = { 0 }, out = { 0 };
+    bool custom = h->track == CUSTOM_TRACK;
     for (int i = 0; i < h->nframes; i++) {
         const RFrame *f = &fr[i];
         BF32(&pl, f->s); BI16(&pl, f->x * 100); BF32(&pl, f->y);
@@ -79,15 +119,17 @@ static bool WriteReplayFile(const char *path, const RHeader *h, const RFrame *fr
         int len = (int)strlen(ev[i].text); if (len > 47) len = 47;
         BU8(&pl, len); BBytes(&pl, ev[i].text, len);
     }
+    if (custom) { if (lvLen < 0 || !lvText) lvLen = 0; BU32(&pl, (unsigned)lvLen); if (lvLen) BBytes(&pl, lvText, lvLen); }
     int clen = 0;
     unsigned char *comp = CompressData(pl.d, pl.n, &clen);
     bool ok = false;
     if (comp) {
-        BBytes(&out, "VREP", 4); BU16(&out, REP_VERSION); BU8(&out, h->track);
-        BU8(&out, (h->finished ? 1 : 0) | (h->track == TRAINING ? 2 : 0));
+        BBytes(&out, "VREP", 4); BU16(&out, custom ? REP_VERSION : REP_VERSION_OFFICIAL); BU8(&out, custom ? 255 : h->track);
+        BU8(&out, (h->finished ? 1 : 0) | (h->track == TRAINING ? 2 : 0) | (custom ? REP_FL_CUSTOM : 0));
         BF32(&out, h->finishTime); BF32(&out, h->duration); BU32(&out, h->trackHash); BI64(&out, h->date);
         BU8(&out, REP_HZ); BU32(&out, h->nframes); BU32(&out, h->nevents); BU32(&out, pl.n); BU32(&out, clen);
         BU32(&out, Fnv1a(pl.d, pl.n));
+        if (custom) { int nl = (int)strlen(h->levelName); if (nl > LV_NAME - 1) nl = LV_NAME - 1; BU8(&out, nl); BBytes(&out, h->levelName, nl); }
         BBytes(&out, comp, clen);
         ok = SaveFileData(path, out.d, out.n);
         MemFree(comp);
@@ -97,20 +139,30 @@ static bool WriteReplayFile(const char *path, const RHeader *h, const RFrame *fr
 }
 
 // lit l'en-tête (et optionnellement les données) ; tout est vérifié, un fichier abîmé est refusé proprement
-static bool ParseReplay(const unsigned char *data, int size, RHeader *h, RFrame **frOut, REvent **evOut) {
+// lvOut (facultatif, avec frOut) : texte du niveau joueur embarqué (v4), à libérer avec MemFree ; NULL sinon
+static bool ParseReplay(const unsigned char *data, int size, RHeader *h, RFrame **frOut, REvent **evOut, char **lvOut) {
     Rd r = { data, size, 0, false };
+    if (lvOut) *lvOut = NULL;
     if (size < 49 || memcmp(data, "VREP", 4) != 0) return false;
     r.p = 4;
     unsigned ver = RU16(&r);
     if (ver < 1 || ver > REP_VERSION) return false;
     h->version = (int)ver;
+    h->levelName[0] = 0;
     unsigned fbytes = ver >= 3 ? REP_FRAME_BYTES : REP_FRAME_BYTES_V2;
     h->track = RU8(&r); unsigned fl = RU8(&r); h->finished = fl & 1;
     if (fl & 2) h->track = TRAINING; // drapeau "entraînement" : vaut pour v1 (indice 3) comme pour v2
+    bool custom = ver >= 4 && (fl & REP_FL_CUSTOM);
+    if (custom) h->track = CUSTOM_TRACK;
     h->finishTime = RF32(&r); h->duration = RF32(&r); h->trackHash = RU32(&r); h->date = RI64(&r);
     unsigned hz = RU8(&r); h->nframes = (int)RU32(&r); h->nevents = (int)RU32(&r);
     unsigned raw = RU32(&r), clen = RU32(&r), sum = RU32(&r);
-    if (r.err || h->track >= NUM_MENU || hz != REP_HZ || h->nframes < 2 || h->nframes > REP_MAX || h->nevents < 0 || h->nevents > REP_MAX_EV) return false;
+    if (custom) {   // nom du niveau (caractères de contrôle remplacés)
+        unsigned nl = RU8(&r); if (nl > LV_NAME - 1) return false;
+        for (unsigned k = 0; k < nl; k++) { unsigned ch = RU8(&r); h->levelName[k] = ch < 32 || ch == 127 ? '?' : (char)ch; }
+        h->levelName[nl] = 0;
+    }
+    if (r.err || (h->track >= NUM_MENU && !custom) || hz != REP_HZ || h->nframes < 2 || h->nframes > REP_MAX || h->nevents < 0 || h->nevents > REP_MAX_EV) return false;
     if (clen > (unsigned)(size - r.p) || raw < (unsigned)h->nframes * fbytes || raw > 64u * 1024 * 1024) return false;
     if (!frOut) return true;
     int dlen = 0;
@@ -143,15 +195,25 @@ static bool ParseReplay(const unsigned char *data, int size, RHeader *h, RFrame 
         for (int k = 0; k < len; k++) { unsigned ch = RU8(&p); e->text[k] = (ch >= 32 && ch < 127) ? (char)ch : '?'; }
         e->text[len] = 0;
     }
+    char *lv = NULL;
+    if (custom && !p.err) {   // texte du niveau embarqué
+        unsigned ln = RU32(&p);
+        if (p.err || ln > LV_TEXT_MAX || ln > (unsigned)(p.n - p.p)) p.err = true;
+        else {
+            lv = MemAlloc(ln + 1);
+            memcpy(lv, p.d + p.p, ln); lv[ln] = 0; p.p += ln;
+        }
+    }
     MemFree(dec);
-    if (p.err) { MemFree(fr); MemFree(ev); return false; }
+    if (p.err) { MemFree(fr); MemFree(ev); if (lv) MemFree(lv); return false; }
     *frOut = fr; *evOut = ev;
+    if (lvOut) *lvOut = lv; else if (lv) MemFree(lv);
     return true;
 }
 static bool ReadReplayHeader(const char *path, RHeader *h) {
     int size = 0; unsigned char *d = LoadFileData(path, &size);
     if (!d) return false;
-    bool ok = ParseReplay(d, size, h, NULL, NULL);
+    bool ok = ParseReplay(d, size, h, NULL, NULL, NULL);
     UnloadFileData(d);
     return ok;
 }
@@ -204,9 +266,10 @@ static void NiceName(const RHeader *h, char *out, int n) {
     time_t t = (time_t)h->date; struct tm *tm = localtime(&t);
     char date[32] = "date";
     if (tm) strftime(date, sizeof date, "%Y-%m-%d_%Hh%M", tm);
-    if (h->finished) { int m = (int)(h->finishTime / 60); snprintf(out, n, "%s_%02dm%06.3fs_%s", TRACK_FILE[h->track], m, h->finishTime - m * 60, date); }
-    else if (h->track == TRAINING) snprintf(out, n, "%s_%s", TRACK_FILE[h->track], date);
-    else snprintf(out, n, "%s_abandon_%s", TRACK_FILE[h->track], date);
+    const char *tag = TrackFileTag(h);
+    if (h->finished) { int m = (int)(h->finishTime / 60); snprintf(out, n, "%s_%02dm%06.3fs_%s", tag, m, h->finishTime - m * 60, date); }
+    else if (h->track == TRAINING) snprintf(out, n, "%s_%s", tag, date);
+    else snprintf(out, n, "%s_abandon_%s", tag, date);
 }
 static void UniquePath(const char *dir, const char *base, char *out, int n) {
     snprintf(out, n, "%s/%s.vrep", dir, base);
@@ -228,8 +291,14 @@ static void RecEvent(const char *t, Color c) {
 }
 static void StartRecording(void) {
     nRecR = nRecE = 0; repTime = 0; recFinished = false; recFinishTime = 0;
-    recTrackIdx = curTrack; recHash = curTrackHash; recActive = true;
+    recTrackIdx = curTrack; recHash = curTrackHash; recActive = !editorTesting;   // pas de replay pendant un test d'éditeur
     lastReplayPath[0] = 0;
+    recLevelLen = 0; recLevelName[0] = 0;
+    if (curTrack == CUSTOM_TRACK && recActive) {   // le niveau est figé au départ : le replay reste juste si on l'édite ensuite
+        recLevelLen = LvSerialize(&curLevel, recLevelText, sizeof recLevelText);
+        if (recLevelLen < 0) recLevelLen = 0;
+        snprintf(recLevelName, sizeof recLevelName, "%s", curLevel.name);
+    }
 }
 static void RecordFrames(void) {
     while (recActive && nRecR < REP_MAX && repTime >= nRecR / (float)REP_HZ) {
@@ -258,13 +327,17 @@ static void FinalizeReplay(void) {
     float dur = nRecR / (float)REP_HZ;
     if (nRecR < 2 || (!recFinished && dur < 5.0f)) return;
     RHeader h = { recTrackIdx, recFinished, recFinishTime, dur, recHash, (long long)time(NULL), nRecR, nRecE };
+    if (recTrackIdx == CUSTOM_TRACK) {
+        if (recLevelLen <= 0) return;   // niveau non sérialisable : replay impossible à relire, on n'écrit rien
+        snprintf(h.levelName, sizeof h.levelName, "%s", recLevelName);
+    }
     // nom horodaté + compteur à 3 chiffres qui ne fait qu'augmenter (jamais de réutilisation d'un
     // numéro libéré par la purge) : l'ordre alphabétique est toujours l'ordre chronologique
     static long long seqTs = -1; static int seq = 0;
     if (h.date != seqTs) { seqTs = h.date; seq = 0; }
     char path[1200];
     do { snprintf(path, sizeof path, "%s/run_%012lld_%03d.vrep", ReplayDir(0), h.date, seq++); } while (FileExists(path) && seq < 1000);
-    if (WriteReplayFile(path, &h, recR, recE)) { snprintf(lastReplayPath, sizeof lastReplayPath, "%s", path); PruneRecent(); }
+    if (WriteReplayFile(path, &h, recR, recE, recLevelText, recLevelLen)) { snprintf(lastReplayPath, sizeof lastReplayPath, "%s", path); PruneRecent(); }
 }
 
 // ---------- garder / exporter / importer
@@ -379,10 +452,18 @@ static void ViewerSeek(float t) {
 }
 static bool OpenViewer(const char *path) {
     int size = 0; unsigned char *d = LoadFileData(path, &size);
-    RHeader h; RFrame *fr = NULL; REvent *ev = NULL;
-    bool ok = d && ParseReplay(d, size, &h, &fr, &ev);
+    RHeader h; RFrame *fr = NULL; REvent *ev = NULL; char *lv = NULL;
+    bool ok = d && ParseReplay(d, size, &h, &fr, &ev, &lv);
     if (d) UnloadFileData(d);
     if (!ok) { Status(TextFormat("Replay illisible : %s", GetFileName(path))); return false; }
+    if (h.track == CUSTOM_TRACK) {   // niveau joueur : on reconstruit la piste à partir du texte embarqué
+        static Level tmp; char err[200] = "";
+        bool lok = lv && LvParse(&tmp, lv, err, sizeof err);
+        if (lv) MemFree(lv);
+        if (!lok) { MemFree(fr); MemFree(ev); Status(TextFormat("Niveau du replay illisible%s%s", err[0] ? " : " : "", err)); return false; }
+        curLevel = tmp;
+        loadedTrack = -1;   // reconstruction forcée
+    } else if (lv) MemFree(lv);
     FinalizeReplay();
     if (vF) MemFree(vF);
     if (vE) MemFree(vE);
@@ -483,13 +564,18 @@ static const char *ItemLabel(const RHeader *h) {
     const char *res = h->finished ? FmtTime(h->finishTime) : (h->track == TRAINING ? "libre" : "abandon");
     char resb[32]; snprintf(resb, sizeof resb, "%s", res);
     int m = (int)(h->duration / 60), s = (int)h->duration % 60;
-    return TextFormat("%-16s  %-10s   %s   (%d:%02d)", TRACK_TITLES[h->track], resb, date, m, s);
+    char tb[40]; snprintf(tb, sizeof tb, "%s", TrackTitle(h));
+    if (h->track == CUSTOM_TRACK && strlen(tb) > 22) {   // nom long : coupé sur une frontière de caractère UTF-8
+        int k = 20; while (k > 0 && ((unsigned char)tb[k] & 0xC0) == 0x80) k--;
+        tb[k] = 0; strcat(tb, "..");
+    }
+    return TextFormat("%-16s  %-10s   %s   (%d:%02d)", tb, resb, date, m, s);
 }
 static void DrawStatus(void) {
     if (statusT <= 0 || !statusMsg[0]) return;
     int W = GetScreenWidth(), Hh = GetScreenHeight();
     int sz = 20; while (sz > 12 && MeasureTextF(statusMsg, sz) > W - 40) sz -= 2;
-    int w = MeasureTextF(statusMsg, sz) + 30, y = state == ST_REPLAYS ? Hh - 112 : 118;
+    int w = MeasureTextF(statusMsg, sz) + 30, y = state == ST_REPLAYS ? Hh - 112 : state == ST_LEVELS ? Hh - 200 : 118;
     DrawRectangle(W / 2 - w / 2, y, w, sz + 14, (Color){ 0, 0, 0, (unsigned char)(200 * fminf(1, statusT)) });
     DrawTextC(statusMsg, W / 2, y + 7, sz, (Color){ 255, 230, 120, (unsigned char)(255 * fminf(1, statusT)) });
     (void)Hh;
@@ -553,7 +639,11 @@ static void DrawViewerHUD(void) {
     if (((int)(GetTime() * 2)) % 2 || vPause) DrawCircle(30, 32, 9, (Color){ 255, 60, 60, 255 });
     DrawTextShadow("REPLAY", 46, 14, 36, WHITE);
     time_t t = (time_t)vH.date; struct tm *tm = localtime(&t); char date[32] = ""; if (tm) strftime(date, sizeof date, "%d/%m/%Y %H:%M", tm);
-    DrawTextShadow(TextFormat("%s   %s   %s", TRACK_TITLES[vH.track], vH.finished ? FmtTime(vH.finishTime) : (vH.track == TRAINING ? "libre" : "abandon"), date), 22, 54, 18, (Color){ 220, 230, 255, 255 });
+    {   // nom de niveau joueur possiblement long : police réduite pour rester dans le cadre
+        const char *hl = TextFormat("%s   %s   %s", TrackTitle(&vH), vH.finished ? FmtTime(vH.finishTime) : (vH.track == TRAINING ? "libre" : "abandon"), date);
+        int hs = 18; while (hs > 10 && MeasureTextF(hl, hs) > 540) hs--;
+        DrawTextShadow(hl, 22, 54 + (18 - hs) / 2, hs, (Color){ 220, 230, 255, 255 });
+    }
     DrawTextShadow(TextFormat("%s / %s", FmtTime(vT), FmtTime(vH.duration)), 22, 76, 18, WHITE);
     if (vMismatch) DrawTextShadow("Attention : la piste a change depuis l'enregistrement, le replay peut etre decale", 22, 108, 16, (Color){ 255, 150, 80, 255 });
     // vitesse

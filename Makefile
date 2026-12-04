@@ -12,6 +12,14 @@ clean:
 
 .PHONY: run clean
 
+# tests headless (aucune fenêtre) ; HOME et XDG_DATA_HOME temporaires : rien n'est écrit chez l'utilisateur
+test:
+	@d=$$(mktemp -d /tmp/vitesse-test.XXXXXX) && \
+	$(CC) $(CFLAGS) -o $$d/level_test tests/level_test.c $(LIBS) && \
+	HOME=$$d XDG_DATA_HOME=$$d/data $$d/level_test; r=$$?; rm -rf $$d; exit $$r
+
+.PHONY: test
+
 # exécutables à distribuer : Linux portable (glibc >= 2.34) + Windows (.exe autonome)
 dist:
 	mkdir -p dist

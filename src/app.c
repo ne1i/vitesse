@@ -17,6 +17,7 @@ int main(int argc, char **argv) {
     SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE);
     InitWindow(1280, 720, "VITESSE");
     SetExitKey(KEY_NULL);
+    SetTargetFPS(240);   // la VSync suit l'écran ; plafond si le pilote l'ignore (physique à pas fixe : sans effet sur le jeu)
     InitAudioDevice();
     AudioStream wind = { 0 };
     bool audio = IsAudioDeviceReady();
@@ -65,7 +66,19 @@ int main(int argc, char **argv) {
     // debug : VITESSE_SHOT=dossier -> lance une run auto et prend des captures
     const char *shotDir = getenv("VITESSE_SHOT");
     int frame = 0;
-    if (shotDir) { curTrack = atoi(getenv("VITESSE_TRACK") ? getenv("VITESSE_TRACK") : "0"); ResetRun(true); }
+    // VITESSE_LEVEL=fichier.vniv : la run auto se fait sur ce niveau joueur ; VITESSE_SHOTFRAMES : durée (images, 1200 par défaut)
+    int shotFrames = getenv("VITESSE_SHOTFRAMES") ? atoi(getenv("VITESSE_SHOTFRAMES")) : 150 * 8;
+    if (shotDir) {
+        curTrack = atoi(getenv("VITESSE_TRACK") ? getenv("VITESSE_TRACK") : "0");
+        const char *lvf = getenv("VITESSE_LEVEL");
+        char lerr[200] = "";
+        if (lvf) {
+            if (LvLoad(&curLevel, lvf, lerr, sizeof lerr)) { snprintf(curLevelPath, sizeof curLevelPath, "%s", lvf); curTrack = CUSTOM_TRACK; }
+            else fprintf(stderr, "VITESSE_LEVEL : %s\n", lerr);
+        }
+        if (curTrack < 0 || curTrack > CUSTOM_TRACK) curTrack = 0;
+        ResetRun(true);
+    }
     // debug : VITESSE_RIDERSHOT=dossier -> photos du personnage au repos sous plusieurs angles, puis quitte
     const char *riderShot = getenv("VITESSE_RIDERSHOT");
     if (riderShot && riderOk) {
@@ -98,6 +111,17 @@ int main(int argc, char **argv) {
     UpdStart(); // vérification des mises à jour en arrière-plan (exécutables publiés seulement)
     // vitesse fichier.vrep : ouvre directement le replay
     if (argc > 1 && IsFileExtension(argv[1], ".vrep")) OpenViewer(argv[1]);
+    // vitesse fichier.vniv : importe le niveau (s'il n'est pas déjà dans Mes niveaux) et ouvre l'écran Mes niveaux dessus
+    if (argc > 1 && IsFileExtension(argv[1], ".vniv") && !shotDir) {
+        char dest[1100];
+        if (LevelsImportFile(argv[1], dest, sizeof dest)) {
+            char msg[600]; snprintf(msg, sizeof msg, "%s", statusMsg);
+            LevelsOpen(); LevelsSelectPath(dest);
+            if (msg[0]) Status(msg);
+        } else LevelsOpen();
+    }
+    // debug : VITESSE_EDITORSHOT=dossier -> captures de l'éditeur (fonction fournie par editor.c)
+    if (getenv("VITESSE_EDITORSHOT")) { EditorDebugShots(getenv("VITESSE_EDITORSHOT")); quit = true; }
     while (!WindowShouldClose() && !quit) {
         float dt = GetFrameTime();
         if (dt > 0.05f) dt = 0.05f;
@@ -116,7 +140,7 @@ int main(int argc, char **argv) {
                 if (airF % 9 == 0 && nshot < 24) TakeScreenshot(TextFormat("air%03d.png", nshot++));
             } else airF = 0;
             if (frame % 150 == 0) TakeScreenshot(TextFormat("shot%03d.png", frame / 150)); // enregistré dans le dossier courant
-            if (frame > 150 * 8) quit = true;
+            if (frame > shotFrames) quit = true;
         }
 
         statusT -= dt;
@@ -126,7 +150,8 @@ int main(int argc, char **argv) {
             char last[1200] = ""; int nimp = 0;
             for (int i = 0; i < (int)fl.count; i++) {
                 char dest[1200];
-                if (!IsFileExtension(fl.paths[i], ".vrep")) { Status(TextFormat("Pas un replay (.vrep) : %s", GetFileName(fl.paths[i]))); continue; }
+                if (IsFileExtension(fl.paths[i], ".vniv")) { LevelsHandleDrop(fl.paths[i]); continue; }   // niveau : import
+                if (!IsFileExtension(fl.paths[i], ".vrep")) { Status(TextFormat("Ni replay (.vrep) ni niveau (.vniv) : %s", GetFileName(fl.paths[i]))); continue; }
                 if (ImportReplay(fl.paths[i], dest, sizeof dest)) { snprintf(last, sizeof last, "%s", dest); nimp++; }
             }
             UnloadDroppedFiles(fl);
@@ -143,9 +168,18 @@ int main(int argc, char **argv) {
             UpdateBrowser(dt);
         } else if (state == ST_VIEW) {
             UpdateViewer(dt);
+        } else if (state == ST_EDITOR) {
+            EditorUpdate(dt);
+            if (state == ST_MENU || state == ST_LEVELS) LevelsOpen();   // quitter l'éditeur ramène à Mes niveaux (liste rafraîchie)
+            if (state != ST_EDITOR && state != ST_COUNT && state != ST_RUN) loadedTrack = -1;   // T a pu être reconstruite par l'éditeur
+        } else if (state == ST_LEVELS) {
+            MenuFlyover(dt);
+            LevelsUpdate(dt);
         } else if (state == ST_MENU) {
+            if (curTrack >= NUM_MENU) curTrack = menuTrack;   // retour d'un niveau joueur
             if (IsKeyPressed(KEY_A) || IsKeyPressed(KEY_Q) || IsKeyPressed(KEY_LEFT)) curTrack = (curTrack + NUM_MENU - 1) % NUM_MENU;
             if (IsKeyPressed(KEY_D) || IsKeyPressed(KEY_RIGHT)) curTrack = (curTrack + 1) % NUM_MENU;
+            menuTrack = curTrack;
             menuTime += dt;
             // délai : l'appui sur Echap qui ramène au menu ne doit pas aussi quitter le jeu
             if (IsKeyPressed(KEY_ESCAPE) && menuTime > 0.3f) quit = true;
@@ -154,12 +188,17 @@ int main(int argc, char **argv) {
             if (updRestart) quit = true;
             if (IsKeyPressed(KEY_TAB)) { RefreshReplayList(); selItem = 0; state = ST_REPLAYS; browserTime = 0; }
             else if (IsKeyPressed(KEY_T)) { state = ST_TRICKS; tricksTime = 0; }
+            else if (IsKeyPressed(KEY_N)) LevelsOpen();
             // en dernier : sinon le survol du menu écrase la position de départ
             else if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)) ResetRun(true);  // entrée sur la piste : 3-2-1
         } else if (IsKeyPressed(KEY_ESCAPE)) {
             FinalizeReplay();
-            state = ST_MENU; RefreshBestTimes(); menuS = 0; menuTime = 0; // pas de 'continue' : l'image doit se terminer
-        } else if (state == ST_FINISH && (IsKeyPressed(KEY_V) || IsKeyPressed(KEY_F))) {
+            if (curTrack == CUSTOM_TRACK && editorTesting) EditorReturnFromTest();   // test lancé depuis l'éditeur
+            else if (curTrack == CUSTOM_TRACK) LevelsOpen();                         // niveau joueur : retour à Mes niveaux
+            else { state = ST_MENU; RefreshBestTimes(); menuS = 0; menuTime = 0; } // pas de 'continue' : l'image doit se terminer
+        } else if (state == ST_FINISH && editorTesting && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER))) {
+            EditorReturnFromTest();
+        } else if (state == ST_FINISH && !editorTesting && (IsKeyPressed(KEY_V) || IsKeyPressed(KEY_F))) {
             bool view = IsKeyPressed(KEY_V);
             FinalizeReplay();
             if (!lastReplayPath[0]) Status("Pas de replay pour cette course");
@@ -207,7 +246,7 @@ int main(int argc, char **argv) {
                             state = ST_FINISH;
                             recFinished = true; recFinishTime = repTime - (runTime - finishTime);
                             prevBest = bestG.has ? bestG.best : -1;
-                            if (!bestG.has || finishTime < bestG.best) {
+                            if (!editorTesting && (!bestG.has || finishTime < bestG.best)) {   // test d'éditeur : ni record ni fantôme
                                 newRecord = true;
                                 bestG.has = true; bestG.best = finishTime;
                                 memcpy(bestG.splits, curSplits, sizeof curSplits);
@@ -234,6 +273,12 @@ int main(int argc, char **argv) {
         if (riderOk) SetShaderValue(riderShader, locRView, &cam.position, SHADER_UNIFORM_VEC3);
 
         BeginDrawing();
+        if (state == ST_EDITOR) {   // l'éditeur dessine tout lui-même (3D + interface)
+            EditorDraw();
+            DrawStatus();
+            EndDrawing();
+            continue;
+        }
         ClearBackground(TH->fog);
         DrawSky();
         BeginMode3D(cam);
@@ -253,12 +298,24 @@ int main(int argc, char **argv) {
                 DrawTextCS(TextFormat("%d", n), W / 2, Hh / 2 - 100, 140, WHITE);
             }
             if (state == ST_FINISH) {
-                DrawRectangle(W / 2 - 300, Hh / 2 - 110, 600, 200, (Color){ 0, 0, 0, 170 });
+                bool custom = curTrack == CUSTOM_TRACK;
+                const char *keys = editorTesting ? "R : recommencer    ENTREE / ECHAP : retour a l'editeur"
+                                 : custom ? "R : recommencer    V : revoir    F : garder le replay    ECHAP : mes niveaux"
+                                 : "R : recommencer    V : revoir    F : garder le replay    ECHAP : menu";
+                int bw = MeasureTextF(keys, 20) + 40; if (bw < 600) bw = 600;
+                int top = custom ? 34 : 0;   // niveau joueur : son nom au-dessus du temps
+                DrawRectangle(W / 2 - bw / 2, Hh / 2 - 110 - top, bw, 200 + top, (Color){ 0, 0, 0, 170 });
+                if (custom) {
+                    const char *nm = curLevel.name[0] ? curLevel.name : "Niveau sans nom";
+                    int ns = 26; while (ns > 12 && MeasureTextF(nm, ns) > bw - 30) ns--;
+                    DrawTextCS(nm, W / 2, Hh / 2 - 110 - top + 12, ns, (Color){ 255, 200, 80, 255 });
+                }
                 DrawTextCS(FmtTime(finishTime), W / 2, Hh / 2 - 90, 70, newRecord ? (Color){ 255, 220, 60, 255 } : WHITE);
-                if (newRecord && prevBest > 0) DrawTextCS(TextFormat("%+.3f  NOUVEAU RECORD", finishTime - prevBest), W / 2, Hh / 2 - 10, 26, (Color){ 80, 255, 120, 255 });
+                if (editorTesting) DrawTextCS("TEST TERMINE (aucun record enregistre)", W / 2, Hh / 2 - 10, 26, (Color){ 200, 220, 255, 255 });
+                else if (newRecord && prevBest > 0) DrawTextCS(TextFormat("%+.3f  NOUVEAU RECORD", finishTime - prevBest), W / 2, Hh / 2 - 10, 26, (Color){ 80, 255, 120, 255 });
                 else if (newRecord) DrawTextCS("PREMIER TEMPS ENREGISTRE", W / 2, Hh / 2 - 10, 26, (Color){ 80, 255, 120, 255 });
                 else DrawTextCS(TextFormat("%+.3f  (record %s)", finishTime - bestG.best, FmtTime(bestG.best)), W / 2, Hh / 2 - 10, 26, (Color){ 255, 100, 100, 255 });
-                DrawTextCS("R : recommencer    V : revoir    F : garder le replay    ECHAP : menu", W / 2, Hh / 2 + 40, 20, (Color){ 220, 230, 255, 255 });
+                DrawTextCS(keys, W / 2, Hh / 2 + 40, 20, (Color){ 220, 230, 255, 255 });
             }
             DrawStatus();
         } else if (state == ST_VIEW) {
@@ -268,6 +325,8 @@ int main(int argc, char **argv) {
             DrawBrowser();
         } else if (state == ST_TRICKS) {
             DrawTricksScreen();
+        } else if (state == ST_LEVELS) {
+            LevelsDraw();
         } else {
             DrawMenu();
             DrawUpdater();
