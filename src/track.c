@@ -306,6 +306,9 @@ static void BuildMesh(void) {
     T.loaded = true;
 }
 
+// décor stable (niveaux des joueurs) : chaque pas du décor a son propre tirage, indépendant des précédents,
+// pour qu'une modification de la piste ne redistribue pas tous les sapins. Désactivé pour les pistes officielles.
+static bool bStableDecor = false;
 static void B_finish(unsigned int seed) {
     // positions
     T.smp[0].px = T.smp[0].pz = T.smp[0].h = 0;
@@ -336,7 +339,9 @@ static void B_finish(unsigned int seed) {
     rngState = seed;
     if (!T.floating) {
         // sur le terrain : sapins (neige), cactus et mesas (canyon)
+        int it = 0;
         for (float s = 5; s < T.n - 5 && T.ntree < MAX_TREES - 2; s += frange(2.5f, 6)) {
+            if (bStableDecor) rngState = seed ^ (++it * 2654435761u);
             for (int side = -1; side <= 1; side += 2) {
                 if (frand() > 0.75f) continue;
                 Sample *sm = &T.smp[(int)s];
@@ -360,7 +365,9 @@ static void B_finish(unsigned int seed) {
         }
     } else {
         // dans le ciel : îlots et cristaux (archipel), piliers (néon)
+        int it = 0;
         for (float s = 5; s < T.n - 5 && T.ntree < MAX_TREES - 2; s += frange(10, 22)) {
+            if (bStableDecor) rngState = seed ^ (++it * 2654435761u);
             for (int side = -1; side <= 1; side += 2) {
                 if (frand() > 0.7f) continue;
                 Sample *sm = &T.smp[(int)s];

@@ -638,5 +638,6 @@ static void LvBuildTrack(const Level *lv) {
         }
     }
     T.finishS = B_s(); seg(60, 0, 12, w); seg(300, 0, 3, 24);
-    B_finish(LvHash(lv));
+    // graine fixe et décor stable : poser un objet ou modifier une pièce ne déplace pas les sapins
+    bStableDecor = true; B_finish(0x5EEDu); bStableDecor = false;
 }
