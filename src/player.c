@@ -15,6 +15,7 @@ typedef struct {
     // tricks
     int tq[4], tqDir[4], tqn;            // file d'actions (0 = spin 180, 1 = flip)
     int tCur, tCurDir; float tT, tDur; bool tActive, unitOpen;
+    bool tEin, tEout, tChain;                    // animation : accélère au début / freine à la fin (sinon enchaîne sans s'arrêter)
     TUnit units[MAX_UNITS]; int nu;
     float spinBase, spinVis, flipVis; bool flipDiag;
     int grabNow, grabVis; float grabBlend, crouch;
@@ -94,7 +95,7 @@ static void ComboName(const Player *p, char *out, int n) {
 }
 // vitesse gagnée : seulement pour un gros combo
 static float ComboBonus(float score) { return Clamp((score - 300) / 2500.0f, 0, 0.40f); }
-static void TrickResetAir(Player *p) { p->pitchHold = 0; p->tqn = 0; p->tActive = false; p->unitOpen = false; p->nu = 0; p->flipVis = 0; }
+static void TrickResetAir(Player *p) { p->pitchHold = 0; p->tqn = 0; p->tActive = false; p->tChain = false; p->unitOpen = false; p->nu = 0; p->flipVis = 0; }
 static TUnit *OpenUnit(Player *p) {
     if (!p->unitOpen) {
         if (p->nu >= MAX_UNITS) return NULL;
@@ -102,6 +103,15 @@ static TUnit *OpenUnit(Player *p) {
         p->unitOpen = true;
     }
     return &p->units[p->nu - 1];
+}
+// courbe d'une rotation (0..1 -> 0..1) : deux arcs d'Hermite raccordés à mi-course avec une vitesse 1 ;
+// début à vitesse 0 (ein) ou 1 (enchaîné), fin à vitesse 0 (eout) ou 1 : les rotations enchaînées ne s'arrêtent pas
+static float TrickEase(float k, bool ein, bool eout) {
+    float p0, p1, m0, m1, u;
+    if (k < 0.5f) { u = k * 2; p0 = 0; p1 = 0.5f; m0 = ein ? 0 : 1; m1 = 1; }
+    else { u = (k - 0.5f) * 2; p0 = 0.5f; p1 = 1; m0 = 1; m1 = eout ? 0 : 1; }
+    float u2 = u * u, u3 = u2 * u, h = 0.5f;
+    return (2 * u3 - 3 * u2 + 1) * p0 + (u3 - 2 * u2 + u) * h * m0 + (-2 * u3 + 3 * u2) * p1 + (u3 - u2) * h * m1;
 }
 static void UpdateTricks(Player *p, Input in, float dt) {
     bool real = p->air && p->airTime > 0.1f;
@@ -124,21 +134,28 @@ static void UpdateTricks(Player *p, Input in, float dt) {
             if (a == 0) u->spins++; else u->flips++;
             if (a == 1) p->flipDiag = u->spins > 0; // flip après un spin = désaxé (rodeo / cork)
         }
-        p->tCur = a; p->tCurDir = d; p->tT = 0; p->tDur = a == 0 ? SPIN_DUR : FLIP_DUR; p->tActive = true;
+        // enchaînement : si l'action précédente n'a pas freiné, celle-ci repart à pleine vitesse
+        p->tEin = !(p->tChain && p->tCur == a && p->tCurDir == d);
+        p->tCur = a; p->tCurDir = d; p->tT = 0; p->tDur = a == 0 ? SPIN_DUR : FLIP_DUR; p->tActive = true; p->tEout = true;
     }
+    p->tChain = false;
     if (g && real) {
         TUnit *u = OpenUnit(p);
         if (u) { u->grabTime += dt; if (g > u->grab) u->grab = g; }
     }
     if (p->tActive) {
         p->tT += dt;
-        float k = Clamp(p->tT / p->tDur, 0, 1), sm = k * k * (3 - 2 * k);
+        float k = Clamp(p->tT / p->tDur, 0, 1);
+        // tant qu'on est dans la première moitié, on décide si la fin freine : pas si la même rotation suit
+        if (k < 0.5f) p->tEout = !(p->tqn > 0 && p->tq[0] == p->tCur && p->tqDir[0] == p->tCurDir);
+        float sm = TrickEase(k, p->tEin, p->tEout);
         if (p->tCur == 0) p->spinVis = p->spinBase + p->tCurDir * 180 * sm;
         else p->flipVis = 360 * sm;
         if (p->tT >= p->tDur) {
             if (p->tCur == 0) { p->spinBase += p->tCurDir * 180; p->spinVis = p->spinBase; }
             else p->flipVis = 0;
             p->tActive = false;
+            p->tChain = !p->tEout;
         }
     }
     if (p->unitOpen && !p->tActive && p->tqn == 0 && !g) p->unitOpen = false;
@@ -151,7 +168,9 @@ static void UpdateTricks(Player *p, Input in, float dt) {
         p->flipVis = 0;
     }
     // pose
-    float ct = p->tuck ? 0.85f : g ? 1.0f : real ? 0.45f : 0.25f;
+    // en flip on se groupe (genoux remontés), sans se déplier entre deux flips enchaînés
+    bool flipping = real && ((p->tActive && p->tCur == 1) || (p->tqn > 0 && p->tq[0] == 1));
+    float ct = p->tuck ? 0.85f : g ? 1.0f : flipping ? 0.95f : real ? 0.45f : 0.25f;
     p->crouch += (ct - p->crouch) * fminf(1, dt * 12);
     p->grabBlend += ((g ? 1.0f : 0.0f) - p->grabBlend) * fminf(1, dt * 16);
 }

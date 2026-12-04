@@ -211,21 +211,21 @@ def glasses_paint(z, y, i, j):
 plan("glasses", 50, 16, lambda p: (p[2], p[1]), -0.125, 0.125, 0.120, 0.200, glasses_paint)
 flat("frame", (20, 20, 24))
 
-CAPY0, CAPY1 = 0.205, 0.336
+CAPY0, CAPY1 = 0.196, 0.330
 def cap_paint(th, y, i, j):
     c = (26, 86, 210) if (int((th + math.pi / 6) // (math.pi / 3)) % 2 == 0) else (20, 70, 186)
     seam = min(abs(((th + math.pi / 6) % (math.pi / 3))), abs(((th + math.pi / 6) % (math.pi / 3)) - math.pi / 3))
     if seam < math.pi / 168 and y < 0.33: c = (12, 40, 120)
     elif seam < 2 * math.pi / 168 and y < 0.33 and j % 2: c = (70, 130, 236)  # surpiqûre
-    if y < 0.215: c = sh(c, 0.75)                                               # bandeau
-    du = th * 168 / TAU; dv = (y - 0.266) / ((CAPY1 - CAPY0) / 26)
+    if y < 0.206: c = sh(c, 0.75)                                               # bandeau
+    du = th * 168 / TAU; dv = (y - 0.258) / ((CAPY1 - CAPY0) / 26)
     d = abs(du) / 5.0 + abs(dv) / 5.0
     if d < 0.85: c = (44, 184, 86) if d < 0.62 else NOIR                       # écusson losange
     for k in range(6):                                                         # œillets
         ta = -math.pi + k * math.pi / 3
-        if abs(math.atan2(math.sin(th - ta), math.cos(th - ta))) < 0.03 and abs(y - 0.312) < 0.003: c = (10, 30, 90)
+        if abs(math.atan2(math.sin(th - ta), math.cos(th - ta))) < 0.03 and abs(y - 0.306) < 0.003: c = (10, 30, 90)
     return grain(c, i, j, 6, 0.05)
-cyl("cap", 168, 26, CAPY0, CAPY1, cap_paint, cx=-0.006)
+cyl("cap", 168, 26, CAPY0, CAPY1, cap_paint, cx=-0.008)
 def visor_paint(x, z, i, j):
     e = math.hypot((x - 0.06) / 0.265, z / 0.152)
     c = (20, 66, 176)
@@ -255,25 +255,27 @@ for s in (-1, 1):  # branches
     P.box(-0.020, p[0] + 0.004, 0.172, 0.182, s * 0.110 - 0.004, s * 0.110 + 0.004, "frame")
 # casquette un peu trop grande : calotte, bouton, visière
 ns = 24
-P.loft([ring(CAPY0 + 0.007 + 0.124 * math.sin(math.pi / 2 * t), 0.136 * math.cos(math.pi / 2 * t) + 0.004,
-             0.130 * math.cos(math.pi / 2 * t) + 0.004, ns, cx=-0.006) for t in (0.0, 0.2, 0.38, 0.54, 0.68, 0.80, 0.90, 0.97)],
+P.loft([ring(CAPY0 + 0.006 + 0.122 * math.sin(math.pi / 2 * t), 0.118 * math.cos(math.pi / 2 * t) ** 0.8 + 0.004,
+             0.109 * math.cos(math.pi / 2 * t) ** 0.8 + 0.004, ns, cx=-0.008) for t in (0.0, 0.2, 0.38, 0.54, 0.68, 0.80, 0.90, 0.97)],
        "cap", True, True)
-P.blob((-0.006, 0.336, 0.0), (0.016, 0.008, 0.016), 8, 4, "btn")
+P.blob((-0.008, 0.329, 0.0), (0.016, 0.008, 0.016), 8, 4, "btn")
 def visor_F(i, j, o, nu=11):
     a = -math.pi / 2 + math.pi * i / (nu - 1)
-    if j == 0: x, y, z = 0.06 + 0.075 * math.cos(a) * 0.4, 0.224, 0.131 * math.sin(a)
-    else: x, y, z = 0.11 + 0.21 * math.cos(a) ** 0.8, 0.204 + 0.02 * math.cos(a) - 0.03 * abs(math.sin(a)), 0.152 * math.sin(a)
+    if j == 0: x, y, z = 0.05 + 0.06 * math.cos(a), 0.214, 0.108 * math.sin(a)
+    else: x, y, z = 0.11 + 0.21 * math.cos(a) ** 0.8, 0.197 + 0.02 * math.cos(a) - 0.024 * abs(math.sin(a)), 0.150 * math.sin(a)
     return (x, y - 0.012 * (1 - o), z)
 P.sheet(visor_F, 11, 2, False, "visor", inner="under", wall="cap2")
 PARTS["head"] = P.obj()
 
 # ================================================================== TORSE (peau) + MARCEL (vêtement à épaisseur)
-TORSO = [(0.00, 0.100, 0.150), (0.10, 0.096, 0.142), (0.20, 0.104, 0.152), (0.30, 0.116, 0.168), (0.38, 0.118, 0.180),
-         (0.44, 0.106, 0.184), (0.48, 0.088, 0.168), (0.51, 0.068, 0.122), (0.535, 0.055, 0.070), (0.57, 0.050, 0.054), (0.62, 0.048, 0.050)]
+TORSO = [(0.00, 0.100, 0.150), (0.10, 0.096, 0.142), (0.20, 0.104, 0.154), (0.30, 0.116, 0.172), (0.38, 0.118, 0.186),
+         (0.44, 0.110, 0.198), (0.48, 0.098, 0.200), (0.51, 0.084, 0.182), (0.532, 0.068, 0.134), (0.55, 0.057, 0.078), (0.57, 0.051, 0.055), (0.62, 0.048, 0.050)]
 def torso_shape(th, y):
     c = math.cos(th)
     pec = clamp(1 - abs(y - 0.36) / 0.10, 0, 1)
-    return 1.0 + 0.07 * pec * max(0.0, c) ** 2 - 0.03 * max(0.0, -c)
+    d = abs(abs(math.atan2(math.sin(th), c)) - math.pi / 2)
+    delt = math.exp(-(d / 0.50) ** 2) * math.exp(-((y - 0.452) / 0.050) ** 2)
+    return 1.0 + 0.07 * pec * max(0.0, c) ** 2 - 0.03 * max(0.0, -c) + 0.17 * delt
 def torso_pt(th, y, off=0.0):
     rx, rz = interp(TORSO, y)
     s = torso_shape(th, y)
@@ -289,7 +291,9 @@ def torso_paint(th, y, i, j):
 cyl("torso", 96, 62, 0.0, 0.62, torso_paint)
 P = Part("torso")
 n = 16
-P.loft([[torso_pt(TAU * k / n, y) for k in range(n)] for (y, *_r) in TORSO], "torso", True, True)
+n = 20
+TYS = sorted(set([t[0] for t in TORSO] + [0.41, 0.425, 0.46, 0.495]))
+P.loft([[torso_pt(TAU * k / n, y) for k in range(n)] for y in TYS], "torso", True, True)
 PARTS["torso"] = P.obj()
 
 TOP = [(0, 0.395), (22, 0.447), (38, 0.478), (52, 0.452), (70, 0.372), (90, 0.336), (110, 0.372), (128, 0.452),
@@ -322,10 +326,10 @@ for sg in (-1, 1):  # bretelles qui passent par-dessus les épaules
     def strap_F(i, j, o, sg=sg, nu=11):
         t = i / (nu - 1)
         th = math.radians(38 + 104 * t) * sg
-        y = 0.462 + 0.046 * math.sin(math.pi * t)
+        y = 0.462 + 0.066 * math.sin(math.pi * t)
         rx, rz = interp(TORSO, y)
         r = math.hypot(rx * math.cos(th), rz * math.sin(th))
-        dth, dy = r * math.radians(104), 0.046 * math.pi * math.cos(math.pi * t)
+        dth, dy = r * math.radians(104), 0.066 * math.pi * math.cos(math.pi * t)
         L = math.hypot(dth, dy)
         w = (j - 0.5) * 0.036
         return torso_pt(th + sg * (-dy / L) * w / r, y + (dth / L) * w, 0.004 + 0.0085 * o)
@@ -407,13 +411,13 @@ bic = lambda th: 1.0 + 0.10 * max(0.0, math.cos(th)) ** 2
 P = Part("upperarm")
 n = 12
 P.loft([ring(y, r, r * 0.96, n, shape=bic if 0.04 < y < 0.2 else None) for (y, r) in
-        ((-0.060, 0.022), (-0.050, 0.042), (-0.032, 0.056), (-0.008, 0.062), (0.022, 0.060), (0.065, 0.052), (0.125, 0.050),
-         (0.190, 0.045), (0.250, 0.040), (0.290, 0.038), (0.314, 0.028), (0.328, 0.012))], "arm_u")
+        ((-0.056, 0.020), (-0.046, 0.042), (-0.026, 0.056), (0.000, 0.060), (0.030, 0.061), (0.068, 0.060), (0.125, 0.057),
+         (0.190, 0.050), (0.250, 0.045), (0.290, 0.043), (0.314, 0.032), (0.330, 0.013))], "arm_u")
 PARTS["upperarm"] = P.obj()
 P = Part("forearm")
-P.loft([ring(y, r, r * 0.94, n) for (y, r) in ((-0.030, 0.014), (-0.020, 0.033), (0.000, 0.042), (0.050, 0.046), (0.120, 0.040),
-                                               (0.190, 0.032), (0.240, 0.028), (0.268, 0.027), (0.282, 0.014))], "arm_f")
-P.loft([ring(y, 0.036, 0.034, n) for y in (0.170, 0.216)], "band")
+P.loft([ring(y, r, r * 0.94, n) for (y, r) in ((-0.032, 0.016), (-0.020, 0.037), (0.000, 0.046), (0.050, 0.051), (0.120, 0.045),
+                                               (0.190, 0.036), (0.240, 0.031), (0.268, 0.030), (0.283, 0.015))], "arm_f")
+P.loft([ring(y, 0.040, 0.038, n) for y in (0.170, 0.216)], "band")
 PARTS["forearm"] = P.obj()
 
 def hand_paint(z, y, i, j):
