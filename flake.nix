@@ -13,7 +13,7 @@
       updater = "-DVITESSE_UPDATER=1 -DVITESSE_BUILD=${build}";
       gameSrc = pkgs: pkgs.lib.fileset.toSource {
         root = ./.;
-        fileset = pkgs.lib.fileset.unions [ ./main.c ./icon.svg ./glibc_compat.h ./rider_model.h ./assets ];
+        fileset = pkgs.lib.fileset.unions [ ./main.c ./src ./icon.svg ./glibc_compat.h ./rider_model.h ./assets ];
       };
 
       # raylib en bibliothèque statique, GLFW embarqué (X11 + Wayland chargés à l'exécution via dlopen)

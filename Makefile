@@ -1,7 +1,7 @@
 CFLAGS ?= -O2 -Wall -Wextra -Wno-missing-field-initializers
 LIBS = $(shell pkg-config --cflags --libs raylib) -lm
 
-vitesse: main.c
+vitesse: main.c $(wildcard src/*.c) rider_model.h $(wildcard assets/*)
 	$(CC) $(CFLAGS) -o $@ main.c $(LIBS)
 
 run: vitesse
