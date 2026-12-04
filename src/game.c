@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------- Game state
-enum { ST_MENU, ST_COUNT, ST_RUN, ST_FINISH, ST_REPLAYS, ST_VIEW, ST_TRICKS };
+enum { ST_MENU, ST_COUNT, ST_RUN, ST_FINISH, ST_REPLAYS, ST_VIEW, ST_TRICKS, ST_EDITOR, ST_LEVELS };
 static int state = ST_MENU;
 static int curTrack = 0, loadedTrack = -1;
 static float runTime = 0, countT = 0, finishTime = 0, menuS = 0, menuTime = 0;
@@ -21,6 +21,7 @@ static void LoadTrack(int i) {
         T.loaded = false;
     }
     if (i == TRAINING) { TrackTraining(); bestG.has = false; bestG.n = 0; }
+    else if (i == CUSTOM_TRACK) { LvBuildTrack(&curLevel); bestG.has = false; bestG.n = 0; }   // niveau joueur (curLevel)
     else { TRACKS[i](); LoadSave(i); }
     loadedTrack = i;
     // empreinte grossière de la piste (arrondie : identique sous Linux et Windows)
