@@ -1223,39 +1223,41 @@ static Vector3 V3(float x, float y, float z) { return (Vector3){ x, y, z }; }
 static Mesh riderMesh[RP_COUNT];
 static Material riderMat;
 static Shader riderShader;
+static Texture2D riderTex;
 static bool riderOk = false;
 static int locRView, locRFogC, locRFogD;
 static void LoadRider(void) {
+    // style Half-Life 1 / PS2 : éclairage par sommet (demi-Lambert, interpolé), texture pixel art sans filtrage
     const char *vs =
         "#version 330\n"
-        "in vec3 vertexPosition; in vec3 vertexNormal; in vec2 vertexTexCoord; in vec4 vertexColor;\n"
+        "in vec3 vertexPosition; in vec3 vertexNormal; in vec2 vertexTexCoord;\n"
         "uniform mat4 mvp; uniform mat4 matModel; uniform mat4 matNormal;\n"
-        "out vec3 wPos; out vec3 wNrm; out vec4 col; out vec2 uv;\n"
-        "void main(){ wPos=(matModel*vec4(vertexPosition,1.0)).xyz; wNrm=(matNormal*vec4(vertexNormal,0.0)).xyz;\n"
-        "  col=vertexColor; uv=vertexTexCoord; gl_Position=mvp*vec4(vertexPosition,1.0); }\n";
+        "out vec3 wPos; out vec2 uv; out float light;\n"
+        "void main(){ wPos=(matModel*vec4(vertexPosition,1.0)).xyz;\n"
+        "  vec3 n=normalize((matNormal*vec4(vertexNormal,0.0)).xyz);\n"
+        "  float h=dot(n, normalize(vec3(0.35,0.85,0.45)))*0.5+0.5;\n"
+        "  light=0.40+0.72*h*h; uv=vertexTexCoord; gl_Position=mvp*vec4(vertexPosition,1.0); }\n";
     const char *fs =
         "#version 330\n"
-        "in vec3 wPos; in vec3 wNrm; in vec4 col; in vec2 uv;\n"
-        "uniform vec4 colDiffuse; uniform vec3 viewPos; uniform vec3 fogColor; uniform float fogDensity;\n"
+        "in vec3 wPos; in vec2 uv; in float light;\n"
+        "uniform sampler2D texture0; uniform vec4 colDiffuse; uniform vec3 viewPos; uniform vec3 fogColor; uniform float fogDensity;\n"
         "out vec4 finalColor;\n"
         "void main(){\n"
-        "  vec3 c = col.rgb;\n"
-        "  if (col.a < 0.99) { // jean : losanges verts cernés de noir sur fond jaune\n"
-        "    vec2 f = abs(fract(uv) - 0.5); float d = f.x + f.y; float w = fwidth(d) * 1.2;\n"
-        "    vec3 jaune = vec3(0.98, 0.80, 0.13), vert = vec3(0.12, 0.58, 0.27), noir = vec3(0.04);\n"
-        "    c = mix(vert, noir, smoothstep(0.34 - w, 0.34 + w, d));\n"
-        "    c = mix(c, jaune, smoothstep(0.42 - w, 0.42 + w, d));\n"
-        "  }\n"
-        "  vec3 n = normalize(wNrm); if (!gl_FrontFacing) n = -n;\n"
-        "  vec3 L = normalize(vec3(0.35, 0.85, 0.45));\n"
-        "  float l = 0.42 + 0.58 * max(dot(n, L), 0.0) + 0.10 * max(n.y, 0.0);\n"
-        "  vec3 v = normalize(viewPos - wPos);\n"
-        "  float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.22;\n"
-        "  vec3 lit = c * l * colDiffuse.rgb + rim;\n"
+        "  vec3 lit = texture(texture0, uv).rgb * light * colDiffuse.rgb;\n"
         "  float dist = length(wPos - viewPos); float fo = 1.0 - exp(-pow(dist * fogDensity, 2.0));\n"
         "  finalColor = vec4(mix(lit, fogColor, clamp(fo, 0.0, 1.0)), colDiffuse.a);\n"
         "}\n";
     riderShader = LoadShaderFromMemory(vs, fs);
+    {
+        static const unsigned char ATLAS_PNG[] = {
+#embed "assets/rider_atlas.png"
+        };
+        Image im = LoadImageFromMemory(".png", ATLAS_PNG, (int)sizeof ATLAS_PNG);
+        riderTex = LoadTextureFromImage(im);
+        UnloadImage(im);
+        SetTextureFilter(riderTex, TEXTURE_FILTER_POINT);
+        SetTextureWrap(riderTex, TEXTURE_WRAP_CLAMP);
+    }
     locRView = GetShaderLocation(riderShader, "viewPos");
     locRFogC = GetShaderLocation(riderShader, "fogColor");
     locRFogD = GetShaderLocation(riderShader, "fogDensity");
@@ -1264,20 +1266,20 @@ static void LoadRider(void) {
         Mesh m = { 0 };
         m.vertexCount = d->nv; m.triangleCount = d->ni / 3;
         m.vertices = MemAlloc(d->nv * 3 * sizeof(float)); m.normals = MemAlloc(d->nv * 3 * sizeof(float));
-        m.texcoords = MemAlloc(d->nv * 2 * sizeof(float)); m.colors = MemAlloc(d->nv * 4);
+        m.texcoords = MemAlloc(d->nv * 2 * sizeof(float));
         m.indices = MemAlloc(d->ni * sizeof(unsigned short));
         for (int k = 0; k < d->nv; k++) {
             memcpy(&m.vertices[k * 3], &d->v[k * 8], 3 * sizeof(float));
             memcpy(&m.normals[k * 3], &d->v[k * 8 + 3], 3 * sizeof(float));
             memcpy(&m.texcoords[k * 2], &d->v[k * 8 + 6], 2 * sizeof(float));
         }
-        memcpy(m.colors, d->c, d->nv * 4);
         memcpy(m.indices, d->idx, d->ni * sizeof(unsigned short));
         UploadMesh(&m, false);
         riderMesh[i] = m;
     }
     riderMat = LoadMaterialDefault();
     riderMat.shader = riderShader;
+    riderMat.maps[MATERIAL_MAP_DIFFUSE].texture = riderTex;
     riderOk = true;
 }
 static void SetRiderFog(Vector3 fogC, float den) {
@@ -1917,11 +1919,6 @@ static void DrawHUD(void) {
         if (P.tActive || P.tqn > 0) DrawTextCS("EN ROTATION - PAS D'ATTERRISSAGE !", W / 2, Hh - 230, 22, (Color){ 255, 200, 60, 255 });
     }
     DrawPopups();
-    // en vol sans atterrissage possible : on va tomber dans le vide
-    if (RealAir(&P) && P.airTime > 0.25f && P.fallT == 0) {
-        float tl2;
-        if (!PredictLanding(&P, &tl2) && ((int)(GetTime() * 6)) % 2) DrawTextCS("VIDE !", W / 2, Hh / 2 + 40, 44, (Color){ 255, 60, 60, 255 });
-    }
     // indicateur d'atterrissage
     if (RealAir(&P) && P.airTime > 0.15f) {
         float tl;
@@ -2019,20 +2016,23 @@ static void DrawMenu(void) {
 //   "VREP" | u16 version | u8 piste | u8 drapeaux | f32 temps final | f32 durée | u32 empreinte piste
 //   | i64 date (unix) | u8 images/s | u32 nb images | u32 nb événements | u32 taille brute | u32 taille compressée
 //   | u32 somme de contrôle (FNV-1a des données brutes) | données
-// Données : images (28 octets, valeurs quantifiées) puis événements (f32 t, rgb, u8 len, texte).
+// Données : images (33 octets en v3, 28 en v1/v2, valeurs quantifiées) puis événements (f32 t, rgb, u8 len, texte).
 #define REP_HZ 30
 #define REP_MAX (REP_HZ * 600)          // 10 minutes max par replay
 #define REP_MAX_EV 2048
 #define REP_KEEP 10                      // dernières courses conservées
-#define REP_VERSION 2                    // v2 : 6 pistes (l'entraînement passe de l'indice 3 à 6)
-#define REP_FRAME_BYTES 28
+#define REP_VERSION 3                    // v2 : 6 pistes (l'entraînement passe de l'indice 3 à 6)
+                                         // v3 : + état lissé de l'animation (tuckK, airK, boostK, squash) : pose 1:1
+#define REP_FRAME_BYTES_V2 28
+#define REP_FRAME_BYTES 33
 static const char *TRACK_TITLES[NUM_MENU] = { "1 - INITIATION", "2 - COULOIR", "3 - VERTIGE", "4 - CANYON", "5 - ARCHIPEL", "6 - NEON", "ENTRAINEMENT" };
 static const char *TRACK_FILE[NUM_MENU] = { "Piste1", "Piste2", "Piste3", "Piste4", "Piste5", "Piste6", "Entrainement" };
 
-typedef struct { float s, x, y, a, pitch, lean, spin, flip, speed, meter, crouch, grabBlend, steer; unsigned char grab, flags; } RFrame;
+typedef struct { float s, x, y, a, pitch, lean, spin, flip, speed, meter, crouch, grabBlend, steer; unsigned char grab, flags;
+                 float tuckK, airK, boostK, squash; } RFrame; // v3 : animation telle qu'affichée en jeu
 enum { RF_TUCK = 1, RF_BOOST = 2, RF_DRIFT = 4, RF_AIR = 8, RF_FLIPDIAG = 16, RF_OFF = 32 };
 typedef struct { float t; Color c; char text[48]; } REvent;
-typedef struct { int track; bool finished; float finishTime, duration; unsigned int trackHash; long long date; int nframes, nevents; } RHeader;
+typedef struct { int track; bool finished; float finishTime, duration; unsigned int trackHash; long long date; int nframes, nevents; int version; } RHeader;
 
 static RFrame recR[REP_MAX]; static int nRecR = 0;
 static REvent recE[REP_MAX_EV]; static int nRecE = 0;
@@ -2084,6 +2084,8 @@ static bool WriteReplayFile(const char *path, const RHeader *h, const RFrame *fr
         BU8(&pl, (unsigned)Clamp(f->meter * 255, 0, 255)); BU8(&pl, (unsigned)Clamp(f->crouch * 255, 0, 255));
         BU8(&pl, (unsigned)Clamp(f->grabBlend * 255, 0, 255)); BU8(&pl, (unsigned)(Clamp(f->steer, -1, 1) * 127 + 128));
         BU8(&pl, f->grab); BU8(&pl, f->flags);
+        BU8(&pl, (unsigned)Clamp(f->tuckK * 255, 0, 255)); BU8(&pl, (unsigned)Clamp(f->airK * 255, 0, 255));
+        BU8(&pl, (unsigned)Clamp(f->boostK * 255, 0, 255)); BI16(&pl, Clamp(f->squash, -1, 1) * 10000);
     }
     for (int i = 0; i < h->nevents; i++) {
         BF32(&pl, ev[i].t); BU8(&pl, ev[i].c.r); BU8(&pl, ev[i].c.g); BU8(&pl, ev[i].c.b);
@@ -2114,13 +2116,15 @@ static bool ParseReplay(const unsigned char *data, int size, RHeader *h, RFrame 
     r.p = 4;
     unsigned ver = RU16(&r);
     if (ver < 1 || ver > REP_VERSION) return false;
+    h->version = (int)ver;
+    unsigned fbytes = ver >= 3 ? REP_FRAME_BYTES : REP_FRAME_BYTES_V2;
     h->track = RU8(&r); unsigned fl = RU8(&r); h->finished = fl & 1;
     if (fl & 2) h->track = TRAINING; // drapeau "entraînement" : vaut pour v1 (indice 3) comme pour v2
     h->finishTime = RF32(&r); h->duration = RF32(&r); h->trackHash = RU32(&r); h->date = RI64(&r);
     unsigned hz = RU8(&r); h->nframes = (int)RU32(&r); h->nevents = (int)RU32(&r);
     unsigned raw = RU32(&r), clen = RU32(&r), sum = RU32(&r);
     if (r.err || h->track >= NUM_MENU || hz != REP_HZ || h->nframes < 2 || h->nframes > REP_MAX || h->nevents < 0 || h->nevents > REP_MAX_EV) return false;
-    if (clen > (unsigned)(size - r.p) || raw < (unsigned)h->nframes * REP_FRAME_BYTES || raw > 64u * 1024 * 1024) return false;
+    if (clen > (unsigned)(size - r.p) || raw < (unsigned)h->nframes * fbytes || raw > 64u * 1024 * 1024) return false;
     if (!frOut) return true;
     int dlen = 0;
     unsigned char *dec = DecompressData(data + r.p, (int)clen, &dlen);
@@ -2137,6 +2141,13 @@ static bool ParseReplay(const unsigned char *data, int size, RHeader *h, RFrame 
         f->speed = RU16(&p) / 100.0f; f->meter = RU8(&p) / 255.0f; f->crouch = RU8(&p) / 255.0f;
         f->grabBlend = RU8(&p) / 255.0f; f->steer = ((int)RU8(&p) - 128) / 127.0f;
         f->grab = RU8(&p); if (f->grab > 3) f->grab = 0; f->flags = RU8(&p);
+        if (ver >= 3) {
+            f->tuckK = RU8(&p) / 255.0f; f->airK = RU8(&p) / 255.0f; f->boostK = RU8(&p) / 255.0f;
+            f->squash = RI16(&p) / 10000;
+        } else { // anciens fichiers : état lissé absent, le lecteur le re-simule (voir UpdateViewer)
+            f->tuckK = (f->flags & RF_TUCK) ? 1 : 0; f->airK = (f->flags & RF_AIR) ? 1 : 0;
+            f->boostK = (f->flags & RF_BOOST) ? 1 : 0; f->squash = 0;
+        }
     }
     for (int i = 0; i < h->nevents; i++) {
         REvent *e = &ev[i];
@@ -2241,6 +2252,7 @@ static void RecordFrames(void) {
         f->crouch = P.crouch; f->grabBlend = P.grabBlend; f->steer = P.steer; f->grab = (unsigned char)P.grabVis;
         f->flags = (P.tuck ? RF_TUCK : 0) | (P.boosting ? RF_BOOST : 0) | (P.drift ? RF_DRIFT : 0) | (RealAir(&P) ? RF_AIR : 0)
                  | (P.flipDiag ? RF_FLIPDIAG : 0) | (P.offTrack ? RF_OFF : 0);
+        f->tuckK = P.tuckK; f->airK = P.airK; f->boostK = P.boostK; f->squash = P.squash;
     }
 }
 static int CmpStr(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
@@ -2367,6 +2379,10 @@ static void ApplyReplayFrame(float t) {
     P.tuck = a.flags & RF_TUCK; P.boosting = a.flags & RF_BOOST; P.drift = a.flags & RF_DRIFT;
     P.flipDiag = a.flags & RF_FLIPDIAG; P.offTrack = a.flags & RF_OFF;
     P.tActive = false; P.tqn = 0; P.nu = 0;
+    if (vH.version >= 3) { // pose lue telle qu'elle était affichée en jeu (aucune re-simulation)
+        P.tuckK = Lerp(a.tuckK, b.tuckK, f); P.airK = Lerp(a.airK, b.airK, f);
+        P.boostK = Lerp(a.boostK, b.boostK, f); P.squash = Lerp(a.squash, b.squash, f); P.squashV = 0;
+    }
 }
 static void ViewerSeek(float t) {
     vT = Clamp(t, 0, vH.duration);
@@ -2456,9 +2472,17 @@ static void UpdateViewer(float dt) {
         for (int i = 0; i < vH.nevents; i++) if (vE[i].t > prev && vE[i].t <= vT) AddPopup(vE[i].text, vE[i].c);
     }
     ApplyReplayFrame(vT);
-    if (P.animPrevAir && !P.air) P.squashV += 1.8f;   // amorti des genoux à l'atterrissage
-    P.animPrevAir = P.air;
-    AnimUpdate(&P, pdt);
+    if (vH.version >= 3) P.animT += pdt;  // pose entièrement enregistrée : seul le temps d'animation avance
+    else {
+        // anciens fichiers : re-simulation approchée des transitions. Après un saut (début, Q/D, R, même en pause),
+        // les transitions sont posées directement sur la cible (sinon la pose resterait figée sur l'ancienne)
+        if (vSnap) {
+            P.tuckK = P.tuck ? 1 : 0; P.airK = RealAir(&P) ? 1 : 0; P.boostK = P.boosting ? 1 : 0;
+            P.squash = P.squashV = 0;
+        } else if (P.animPrevAir && !P.air) P.squashV += 1.8f;   // amorti des genoux à l'atterrissage
+        P.animPrevAir = P.air;
+        AnimUpdate(&P, pdt);
+    }
     ReplayCamera(dt);
     UpdateEffects(pdt, true);
     float spd = P.v;
@@ -2926,6 +2950,35 @@ int main(int argc, char **argv) {
     const char *shotDir = getenv("VITESSE_SHOT");
     int frame = 0;
     if (shotDir) { curTrack = atoi(getenv("VITESSE_TRACK") ? getenv("VITESSE_TRACK") : "0"); ResetRun(true); }
+    // debug : VITESSE_RIDERSHOT=dossier -> photos du personnage au repos sous plusieurs angles, puis quitte
+    const char *riderShot = getenv("VITESSE_RIDERSHOT");
+    if (riderShot && riderOk) {
+        RenderTexture2D rt = LoadRenderTexture(720, 900);
+        struct { const char *nom; Vector3 pos; float ty, fov; } vues[] = {
+            { "face", { 2.9f, 1.3f, 1.5f }, 0.75f, 39.6f }, { "profil", { 0.1f, 1.0f, 3.3f }, 0.75f, 39.6f },
+            { "dos", { -2.2f, 1.6f, -2.6f }, 0.75f, 39.6f }, { "tete", { 1.3f, 1.65f, 0.9f }, 1.45f, 23.9f },
+            { "pieds", { 1.0f, 0.5f, 1.1f }, 0.15f, 33.4f }, { "loin", { 7.0f, 3.0f, 3.5f }, 0.75f, 39.6f } };
+        Pose ps = { 0 }; ps.crouch = 0.25f;
+        SetRiderFog(V3(0.55f, 0.65f, 0.8f), 0);
+        for (int v = 0; v < (int)(sizeof vues / sizeof vues[0]); v++) {
+            Camera3D c = { vues[v].pos, V3(0, vues[v].ty, 0), V3(0, 1, 0), vues[v].fov, CAMERA_PERSPECTIVE };
+            SetShaderValue(riderShader, locRView, &c.position, SHADER_UNIFORM_VEC3);
+            BeginTextureMode(rt);
+            ClearBackground((Color){ 140, 166, 204, 255 });
+            BeginMode3D(c);
+            rlDisableBackfaceCulling();
+            DrawRider(V3(0, 0, 0), 0, 0, 0, ps, WHITE);
+            rlEnableBackfaceCulling();
+            EndMode3D();
+            EndTextureMode();
+            Image im = LoadImageFromTexture(rt.texture);
+            ImageFlipVertical(&im);
+            ExportImage(im, TextFormat("%s/rider_%s.png", riderShot, vues[v].nom));
+            UnloadImage(im);
+        }
+        CloseWindow();
+        return 0;
+    }
     UpdStart(); // vérification des mises à jour en arrière-plan (exécutables publiés seulement)
     // vitesse fichier.vrep : ouvre directement le replay
     if (argc > 1 && IsFileExtension(argv[1], ".vrep")) OpenViewer(argv[1]);
