@@ -79,6 +79,61 @@ int main(int argc, char **argv) {
         if (curTrack < 0 || curTrack > CUSTOM_TRACK) curTrack = 0;
         ResetRun(true);
     }
+    // debug : VITESSE_FLYOVER=dossier -> survol caméra de toute la piste (VITESSE_LEVEL=fichier.vniv ou VITESSE_TRACK=n),
+    // une image par frame à 60 i/s (f00000.png...) pour en faire une vidéo ; affiche "PIECE i frame f" au passage de chaque pièce
+    const char *flyDir = getenv("VITESSE_FLYOVER");
+    if (flyDir) {
+        curTrack = atoi(getenv("VITESSE_TRACK") ? getenv("VITESSE_TRACK") : "0");
+        const char *lvf = getenv("VITESSE_LEVEL"); char lerr[200] = "";
+        if (lvf && LvLoad(&curLevel, lvf, lerr, sizeof lerr)) curTrack = CUSTOM_TRACK;
+        if (curTrack < 0 || curTrack > CUSTOM_TRACK) curTrack = 0;
+        LoadTrack(curTrack);
+        float s = T.startS; int f = 0, lastPiece = -2;
+        // si VITESSE_FLYOVER finit par .mp4 : images brutes envoyées directement à ffmpeg (bien plus rapide que des PNG)
+        FILE *ff = NULL;
+#ifndef _WIN32
+        if (IsFileExtension(flyDir, ".mp4"))
+            ff = popen(TextFormat("ffmpeg -loglevel error -y -f rawvideo -pix_fmt rgba -s %dx%d -r 60 -i - -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p '%s'",
+                                  GetRenderWidth(), GetRenderHeight(), flyDir), "w");
+#endif
+        while (s < T.finishS + 30 && !WindowShouldClose()) {
+            float k = fabsf(S_at(s + 15).k);
+            s += (62.0f - Clamp(k * 2500, 0, 30)) / 60.0f;              // plus lent dans les virages serrés
+            if (curTrack == CUSTOM_TRACK) {
+                int pc = LvPieceAt(&curLevel, s);
+                if (pc != lastPiece && pc >= 0) { printf("PIECE %d frame %d\n", pc, f); lastPiece = pc; }
+            }
+            cam.position = TPos(s - 18, 0, H(s - 18) + 8);
+            cam.target = TPos(s + 22, 0, H(s + 22) + 1);
+            cam.up = (Vector3){ 0, 1, 0 }; cam.fovy = 65; cam.projection = CAMERA_PERSPECTIVE;
+            SetShaderValue(fogShader, locViewPos, &cam.position, SHADER_UNIFORM_VEC3);
+            if (riderOk) SetShaderValue(riderShader, locRView, &cam.position, SHADER_UNIFORM_VEC3);
+            BeginDrawing();
+            ClearBackground(TH->fog);
+            DrawSky();
+            BeginMode3D(cam);
+            DrawWorld(s, NULL, false, false, 0);
+            EndMode3D();
+            DrawTextF(TextFormat("%s   %4.0f m", CurTrackName(), s - T.startS), 20, 16, 24, WHITE);
+            if (ff) {
+                int w = GetRenderWidth(), h = GetRenderHeight();
+                rlDrawRenderBatchActive();
+                unsigned char *buf = rlReadScreenPixels(w, h);   // déjà remis à l'endroit
+                fwrite(buf, 1, (size_t)w * h * 4, ff); f++;
+                RL_FREE(buf);
+            } else {
+                Image im = LoadImageFromScreen();
+                ExportImage(im, TextFormat("%s/f%05d.png", flyDir, f++));
+                UnloadImage(im);
+            }
+            EndDrawing();
+        }
+#ifndef _WIN32
+        if (ff) pclose(ff);
+#endif
+        CloseWindow();
+        return 0;
+    }
     // debug : VITESSE_RIDERSHOT=dossier -> photos du personnage au repos sous plusieurs angles, puis quitte
     const char *riderShot = getenv("VITESSE_RIDERSHOT");
     if (riderShot && riderOk) {
@@ -151,6 +206,8 @@ int main(int argc, char **argv) {
                 if (airF % 9 == 0 && nshot < 24) TakeScreenshot(TextFormat("air%03d.png", nshot++));
             } else airF = 0;
             if (frame % 150 == 0) TakeScreenshot(TextFormat("shot%03d.png", frame / 150)); // enregistré dans le dossier courant
+            static int video = -1; if (video < 0) video = getenv("VITESSE_VIDEO") != NULL;
+            if (video) TakeScreenshot(TextFormat("v%05d.png", frame));   // une image par frame (60 i/s de jeu) pour une vidéo
             if (frame > shotFrames) quit = true;
         }
 
