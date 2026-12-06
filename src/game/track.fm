@@ -1,0 +1,614 @@
+#module game
+
+// Track geometry, visual themes, procedural track builder, and GPU mesh generation.
+
+#import "std:math"
+#import "std:memory"
+#import "std:sort"
+rl :: #import "../raylib"
+
+THEMES :: [Theme_Kind]Theme{
+	.Snow = {
+		sky_top = {90, 140, 210, 255}, sky_bottom = {204, 222, 242, 255}, fog = {204, 222, 242, 255}, fog_density = 1.0 / 480.0,
+		main1 = {250, 251, 255, 255}, main2 = {214, 224, 240, 255}, mark = {165, 180, 208, 255}, dash = {150, 172, 215, 255},
+		stripe1 = {225, 45, 60, 255}, stripe2 = {250, 250, 252, 255}, edge = {196, 212, 236, 255},
+		bank1 = {214, 220, 234, 255}, bank2 = {232, 236, 246, 255}, terr1 = {214, 222, 236, 255}, terr2 = {206, 214, 228, 255},
+		side = {150, 160, 185, 255}, under = {110, 120, 145, 255}, abyss = {60, 70, 95, 255},
+		rock = {85, 88, 100, 255}, rock_line = {40, 40, 50, 255}, obst1 = {20, 70, 50, 255}, obst2 = {30, 90, 60, 255},
+		spray = {245, 250, 255, 255}, part = {255, 255, 255, 200},
+		part_fall = -1.5, keel = 6.0, sun = false, sun_stripes = false, sun1 = {}, sun2 = {}, arches = false,
+	},
+	.Canyon = {
+		sky_top = {70, 130, 205, 255}, sky_bottom = {200, 150, 105, 255}, fog = {236, 200, 158, 255}, fog_density = 1.0 / 520.0,
+		main1 = {228, 182, 124, 255}, main2 = {212, 163, 106, 255}, mark = {150, 95, 55, 255}, dash = {175, 112, 62, 255},
+		stripe1 = {205, 62, 32, 255}, stripe2 = {246, 236, 214, 255}, edge = {202, 142, 88, 255},
+		bank1 = {196, 138, 84, 255}, bank2 = {214, 154, 98, 255}, terr1 = {192, 130, 80, 255}, terr2 = {182, 121, 72, 255},
+		side = {168, 98, 58, 255}, under = {120, 70, 42, 255}, abyss = {72, 36, 26, 255},
+		rock = {160, 88, 56, 255}, rock_line = {95, 48, 28, 255}, obst1 = {62, 122, 62, 255}, obst2 = {82, 150, 72, 255},
+		spray = {232, 192, 140, 255}, part = {245, 210, 160, 170},
+		part_fall = -0.4, keel = 6.0, sun = false, sun_stripes = false, sun1 = {}, sun2 = {}, arches = false,
+	},
+	.Sky = {
+		sky_top = {64, 84, 176, 255}, sky_bottom = {168, 132, 196, 255}, fog = {255, 186, 160, 255}, fog_density = 1.0 / 640.0,
+		main1 = {122, 204, 104, 255}, main2 = {102, 184, 88, 255}, mark = {70, 140, 60, 255}, dash = {244, 252, 232, 255},
+		stripe1 = {255, 255, 255, 255}, stripe2 = {255, 188, 58, 255}, edge = {92, 168, 78, 255},
+		bank1 = {}, bank2 = {}, terr1 = {}, terr2 = {},
+		side = {158, 112, 74, 255}, under = {118, 88, 72, 255}, abyss = {168, 132, 196, 255},
+		rock = {136, 124, 146, 255}, rock_line = {72, 62, 84, 255}, obst1 = {120, 232, 255, 255}, obst2 = {255, 150, 232, 255},
+		spray = {255, 255, 255, 255}, part = {255, 238, 246, 200},
+		part_fall = -0.6, keel = 9.0, sun = true, sun_stripes = false, sun1 = {255, 236, 180, 255}, sun2 = {255, 150, 120, 255}, arches = false,
+	},
+	.Neon = {
+		sky_top = {6, 0, 18, 255}, sky_bottom = {6, 0, 22, 255}, fog = {58, 12, 80, 255}, fog_density = 1.0 / 720.0,
+		main1 = {24, 10, 44, 255}, main2 = {32, 13, 58, 255}, mark = {95, 32, 150, 255}, dash = {255, 40, 200, 255},
+		stripe1 = {0, 255, 238, 255}, stripe2 = {0, 140, 255, 255}, edge = {255, 40, 200, 255},
+		bank1 = {}, bank2 = {}, terr1 = {}, terr2 = {},
+		side = {44, 14, 78, 255}, under = {16, 6, 32, 255}, abyss = {6, 0, 22, 255},
+		rock = {255, 40, 140, 255}, rock_line = {255, 210, 250, 255}, obst1 = {0, 255, 238, 255}, obst2 = {255, 40, 200, 255},
+		spray = {120, 255, 255, 255}, part = {130, 255, 255, 220},
+		part_fall = 0.0, keel = 1.6, sun = true, sun_stripes = true, sun1 = {255, 210, 80, 255}, sun2 = {255, 50, 170, 255}, arches = true,
+	},
+}
+
+fog_shader: rl.Shader
+loc_view_pos: i32
+loc_fog_color: i32
+loc_fog_density: i32
+FOG_DEFAULT_COLOR :: rl.Vector3{0.80, 0.87, 0.95}
+
+current_theme :: proc "contextless" () -> Theme {
+	return THEMES[track_state.theme]
+}
+
+sample_at :: proc "contextless" (s_in: f32) -> Sample {
+	s := s_in
+	max_s := f32(track_state.sample_count - 2)
+	if s < 0.0 do s = 0.0
+	if s > max_s do s = max_s
+	index := int(s)
+	frac := s - f32(index)
+	a := track_state.samples[index]
+	b := track_state.samples[index + 1]
+	result := a
+	result.px = a.px + (b.px - a.px) * frac
+	result.pz = a.pz + (b.pz - a.pz) * frac
+	result.h = a.h + (b.h - a.h) * frac
+	result.psi = a.psi + (b.psi - a.psi) * frac
+	result.w = a.w + (b.w - a.w) * frac
+	return result
+}
+
+track_height :: proc "contextless" (s: f32) -> f32 {
+	return sample_at(s).h
+}
+
+track_direction :: proc "contextless" (psi: f32) -> rl.Vector3 {
+	return rl.Vector3{math.sin(psi), 0.0, math.cos(psi)}
+}
+
+track_right :: proc "contextless" (psi: f32) -> rl.Vector3 {
+	return rl.Vector3{-math.cos(psi), 0.0, math.sin(psi)}
+}
+
+track_position :: proc "contextless" (s: f32, x: f32, y: f32) -> rl.Vector3 {
+	sm := sample_at(s)
+	return rl.Vector3{sm.px - math.cos(sm.psi) * x, y, sm.pz + math.sin(sm.psi) * x}
+}
+
+track_position_ground :: proc "contextless" (s: f32, x: f32, up: f32) -> rl.Vector3 {
+	return track_position(s, x, track_height(s) + up)
+}
+
+has_ground :: proc "contextless" (height: f32) -> bool {
+	return height > -1.0e8
+}
+
+ground_height :: proc "contextless" (s: f32, x: f32) -> f32 {
+	sm := sample_at(s)
+	if sm.kind == .Void do return NO_GROUND
+	offset := fabs_f32(x) - sm.w * 0.5
+	if offset <= 0.0 do return sm.h
+	if sm.kind == .Platform do return NO_GROUND
+	if offset <= OFF_TRACK_WIDTH do return sm.h + offset / OFF_TRACK_WIDTH * BANK_HEIGHT
+	return sm.h + BANK_HEIGHT + (offset - OFF_TRACK_WIDTH) * 0.15
+}
+
+half_width :: proc "contextless" (s: f32) -> f32 {
+	index := int(s)
+	if index < 0 do index = 0
+	if index >= track_state.sample_count do index = track_state.sample_count - 1
+	return track_state.samples[index].w * 0.5
+}
+
+// ---------------------------------------------------------------- Track Builder
+builder_theta: f32
+builder_width: f32
+builder_psi: f64
+builder_kind: Ground_Kind = .Ground
+builder_stable_decor: bool
+
+builder_push :: proc "contextless" (theta: f32, curvature: f32, width: f32) {
+	if track_state.sample_count >= MAX_SAMPLES do return
+	sm := &track_state.samples[track_state.sample_count]
+	track_state.sample_count += 1
+	sm^ = Sample{
+		theta = theta,
+		k     = curvature,
+		w     = width,
+		psi   = f32(builder_psi),
+		kind  = builder_kind,
+	}
+}
+
+builder_s :: proc "contextless" () -> f32 {
+	return f32(track_state.sample_count - 1)
+}
+
+builder_begin :: proc(name: string, theta_deg: f32, width: f32) {
+	ensure_core_initialized()
+	track_state.name = name
+	track_state.sample_count = 0
+	track_state.object_count = 0
+	track_state.tree_count = 0
+	track_state.cage = false
+	track_state.lip_count = 0
+	track_state.theme = .Snow
+	track_state.floating = false
+	track_state.respawn_count = 0
+	builder_kind = .Ground
+
+	rng_state = fnv1a_32_string(name)
+	builder_theta = theta_deg * DEG_TO_RAD
+	builder_width = width
+	builder_psi = 0.0
+	builder_push(builder_theta, 0.0, builder_width)
+}
+
+builder_segment :: proc "contextless" (length: int, turn_deg: f32, theta_deg: f32, width: f32) {
+	t0 := builder_theta
+	t1 := theta_deg * DEG_TO_RAD
+	w0 := builder_width
+	curvature := turn_deg * DEG_TO_RAD / f32(length)
+	for step in 1 ..= length {
+		factor := f32(step) / f32(length)
+		builder_psi -= f64(curvature)
+		builder_theta = t0 + (t1 - t0) * factor
+		builder_width = w0 + (width - w0) * factor
+		builder_push(builder_theta, curvature, builder_width)
+	}
+}
+
+builder_lip :: proc "contextless" (theta_deg: f32) {
+	builder_theta = theta_deg * DEG_TO_RAD
+	track_state.samples[track_state.sample_count - 1].theta = builder_theta
+	if track_state.lip_count < MAX_LIPS {
+		track_state.lip_positions[track_state.lip_count] = builder_s()
+		track_state.lip_count += 1
+	}
+}
+
+builder_style :: proc "contextless" (theme: Theme_Kind, floating: bool) {
+	track_state.theme = theme
+	track_state.floating = floating
+	builder_kind = .Platform if floating else .Ground
+	for index in 0 ..< track_state.sample_count {
+		track_state.samples[index].kind = builder_kind
+	}
+}
+
+builder_gap :: proc "contextless" (length: int, gap_deg: f32, after_deg: f32) {
+	saved_kind := builder_kind
+	builder_kind = .Void
+	builder_theta = gap_deg * DEG_TO_RAD
+	for _ in 1 ..= length {
+		builder_push(builder_theta, 0.0, builder_width)
+	}
+	builder_kind = saved_kind
+	builder_theta = after_deg * DEG_TO_RAD
+}
+
+builder_respawn :: proc "contextless" (speed: f32) {
+	if track_state.respawn_count >= MAX_RESPAWNS do return
+	track_state.respawn_s[track_state.respawn_count] = builder_s() + 2.0
+	track_state.respawn_v[track_state.respawn_count] = speed
+	track_state.respawn_count += 1
+}
+
+builder_rollers :: proc "contextless" (length: int, base_deg: f32, amp_deg: f32, wavelength: f32, turn_deg: f32) {
+	curvature := turn_deg * DEG_TO_RAD / f32(length)
+	for step in 1 ..= length {
+		builder_psi -= f64(curvature)
+		phase := f32(2.0 * math.PI) * f32(step) / wavelength
+		builder_theta = (base_deg + amp_deg * math.sin(phase)) * DEG_TO_RAD
+		builder_push(builder_theta, curvature, builder_width)
+	}
+}
+
+builder_add_object :: proc "contextless" (kind: Object_Kind, s: f32, x: f32, radius: f32) {
+	if track_state.object_count >= MAX_OBJECTS do return
+	track_state.objects[track_state.object_count] = Track_Object{
+		kind   = kind,
+		s      = s,
+		x      = x,
+		radius = radius,
+		used   = false,
+		passed = false,
+	}
+	track_state.object_count += 1
+}
+
+builder_pad :: proc "contextless" (s: f32, x: f32) {
+	builder_add_object(.Pad, s, x, 1.8)
+}
+
+builder_rock :: proc "contextless" (s: f32, x: f32, radius: f32) {
+	builder_add_object(.Rock, s, x, radius)
+}
+
+builder_tree_obstacle :: proc "contextless" (s: f32, x: f32) {
+	builder_add_object(.Tree, s, x, 0.9)
+}
+
+builder_scatter_rocks :: proc "contextless" (s0: f32, s1: f32, count: int, seed: u32) {
+	saved := rng_state
+	rng_state = seed
+	for _ in 0 ..< count {
+		s := frange(s0, s1)
+		hw := half_width(s) - 2.0
+		builder_rock(s, frange(-hw, hw), frange(0.8, 1.3))
+	}
+	rng_state = saved
+}
+
+object_less :: proc(left: Track_Object, right: Track_Object) -> bool {
+	if left.s != right.s do return left.s < right.s
+	if left.x != right.x do return left.x < right.x
+	return i32(left.kind) < i32(right.kind)
+}
+
+// ---------------------------------------------------------------- Track Mesh
+strip_color :: proc "contextless" (sample_index: int, strip_index: int) -> rl.Color {
+	theme := current_theme()
+	j := strip_index
+	if j == 5 || j == 7 {
+		if ((sample_index / 3) % 2) != 0 do return theme.dash
+		return strip_color(sample_index, 4)
+	}
+	if j >= 4 && j <= 8 do j = 4
+	else if j > 8 do j -= 4
+	switch j {
+	case 0, 8:
+		return theme.terr2 if ((sample_index / 15) % 2) != 0 else theme.terr1
+	case 1, 7:
+		return theme.bank1 if ((sample_index / 3) % 3) == 0 else theme.bank2
+	case 2, 6:
+		return theme.stripe1 if ((sample_index / 4) % 2) != 0 else theme.stripe2
+	case 3, 5:
+		return theme.edge
+	case:
+		if sample_index % 50 == 0 do return theme.mark
+		return theme.main1 if ((sample_index / 6) % 2) != 0 else theme.main2
+	}
+}
+
+platform_color :: proc "contextless" (sample_index: int, strip_index: int) -> rl.Color {
+	theme := current_theme()
+	if strip_index == 0 || strip_index == 6 {
+		return theme.stripe1 if ((sample_index / 4) % 2) != 0 else theme.stripe2
+	}
+	if strip_index == 2 || strip_index == 4 {
+		return theme.dash if ((sample_index / 3) % 2) != 0 else theme.main1
+	}
+	if sample_index % 50 == 0 do return theme.mark
+	return theme.main1 if ((sample_index / 6) % 2) != 0 else theme.main2
+}
+
+Mesh_Builder :: struct {
+	vertices: [^]f32,
+	colors:   [^]u8,
+	count:    int,
+	capacity: int,
+}
+
+mesh_builder_triangle :: proc(mb: ^Mesh_Builder, a: rl.Vector3, b: rl.Vector3, c: rl.Vector3, col: rl.Color, shade: f32) {
+	if mb.count + 3 > mb.capacity {
+		new_cap := mb.capacity * 2 if mb.capacity > 0 else 65536
+		mb.vertices = ([^]f32)(rl.MemRealloc(rawptr(mb.vertices), u32(new_cap * 3 * size_of(f32))))
+		mb.colors = ([^]u8)(rl.MemRealloc(rawptr(mb.colors), u32(new_cap * 4)))
+		mb.capacity = new_cap
+	}
+	light := shade
+	if light < 0.0 {
+		light_dir :: rl.Vector3{0.3405, 0.8513, 0.5108}
+		normal := rl.vector3_normalize(rl.vector3_cross(rl.vector3_subtract(c, a), rl.vector3_subtract(b, a)))
+		if normal.y < 0.0 do normal = rl.vector3_negate(normal)
+		light = 0.62 + 0.38 * fmax_f32(0.0, rl.vector3_dot(normal, light_dir))
+	}
+	rgba := [4]u8{
+		u8(fmin_f32(255.0, f32(col.r) * light)),
+		u8(fmin_f32(255.0, f32(col.g) * light)),
+		u8(fmin_f32(255.0, f32(col.b) * light)),
+		255,
+	}
+	verts := [3]rl.Vector3{a, b, c}
+	for k in 0 ..< 3 {
+		base_v := mb.count * 3
+		mb.vertices[base_v] = verts[k].x
+		mb.vertices[base_v + 1] = verts[k].y
+		mb.vertices[base_v + 2] = verts[k].z
+		base_c := mb.count * 4
+		mb.colors[base_c] = rgba[0]
+		mb.colors[base_c + 1] = rgba[1]
+		mb.colors[base_c + 2] = rgba[2]
+		mb.colors[base_c + 3] = rgba[3]
+		mb.count += 1
+	}
+}
+
+mesh_builder_quad :: proc(mb: ^Mesh_Builder, a: rl.Vector3, b: rl.Vector3, c: rl.Vector3, d: rl.Vector3, col: rl.Color, shade: f32) {
+	mesh_builder_triangle(mb, a, b, c, col, shade)
+	mesh_builder_triangle(mb, a, c, d, col, shade)
+}
+
+sample_point :: proc "contextless" (sm: ^Sample, x: f32, y: f32) -> rl.Vector3 {
+	return rl.Vector3{sm.px - math.cos(sm.psi) * x, sm.h + y, sm.pz + math.sin(sm.psi) * x}
+}
+
+GROUND_POINTS :: 14
+ground_profile :: proc "contextless" (sm: ^Sample, out: ^[GROUND_POINTS]rl.Vector3) {
+	hw := sm.w * 0.5
+	fl := sm.far_l
+	fr := sm.far_r
+	l3 := hw / 3.0
+	xs := [GROUND_POINTS]f32{
+		-(hw + OFF_TRACK_WIDTH + fl), -(hw + OFF_TRACK_WIDTH), -hw, -hw + 1.0, -hw + 2.5,
+		-l3 - 0.15, -l3 + 0.15, l3 - 0.15, l3 + 0.15,
+		hw - 2.5, hw - 1.0, hw, hw + OFF_TRACK_WIDTH, hw + OFF_TRACK_WIDTH + fr,
+	}
+	ys := [GROUND_POINTS]f32{
+		BANK_HEIGHT + fl * 0.15, BANK_HEIGHT, 0.0, 0.0, 0.0,
+		0.0, 0.0, 0.0, 0.0,
+		0.0, 0.0, 0.0, BANK_HEIGHT, BANK_HEIGHT + fr * 0.15,
+	}
+	for j in 0 ..< GROUND_POINTS {
+		out[j] = sample_point(sm, xs[j], ys[j])
+	}
+}
+
+PLATFORM_POINTS :: 8
+platform_profile :: proc "contextless" (sm: ^Sample, out: ^[PLATFORM_POINTS]rl.Vector3) {
+	hw := sm.w * 0.5
+	l3 := hw / 3.0
+	xs := [PLATFORM_POINTS]f32{-hw, -hw + 0.7, -l3 - 0.15, -l3 + 0.15, l3 - 0.15, l3 + 0.15, hw - 0.7, hw}
+	for j in 0 ..< PLATFORM_POINTS {
+		out[j] = sample_point(sm, xs[j], 0.0)
+	}
+}
+
+platform_hull :: proc "contextless" (sm: ^Sample, out: ^[5]rl.Vector3) {
+	hw := sm.w * 0.5
+	keel := current_theme().keel
+	out[0] = sample_point(sm, -hw, 0.0)
+	out[1] = sample_point(sm, -hw, -1.2)
+	out[2] = sample_point(sm, 0.0, -1.2 - keel)
+	out[3] = sample_point(sm, hw, -1.2)
+	out[4] = sample_point(sm, hw, 0.0)
+}
+
+ground_wall :: proc(mb: ^Mesh_Builder, sm: ^Sample) {
+	pts: [GROUND_POINTS]rl.Vector3
+	ground_profile(sm, &pts)
+	theme := current_theme()
+	for j in 0 ..< GROUND_POINTS - 1 {
+		a := pts[j]
+		b := pts[j + 1]
+		c := b
+		d := a
+		c.y = sm.h - CANYON_DEPTH
+		d.y = sm.h - CANYON_DEPTH
+		mesh_builder_quad(mb, a, b, c, d, theme.side, f32(0.85) if (j % 2) != 0 else f32(0.75))
+	}
+}
+
+platform_cap :: proc(mb: ^Mesh_Builder, sm: ^Sample) {
+	q: [5]rl.Vector3
+	platform_hull(sm, &q)
+	center := sample_point(sm, 0.0, -0.6)
+	theme := current_theme()
+	for j in 0 ..< 4 {
+		mesh_builder_triangle(mb, center, q[j], q[j + 1], theme.side, 0.7)
+	}
+	mesh_builder_triangle(mb, center, q[4], q[0], theme.side, 0.7)
+}
+
+build_track_mesh :: proc() {
+	mb: Mesh_Builder
+	theme := current_theme()
+	for i in 0 ..< track_state.sample_count - 1 {
+		s0 := &track_state.samples[i]
+		s1 := &track_state.samples[i + 1]
+		if s0.kind == .Ground {
+			a, b: [GROUND_POINTS]rl.Vector3
+			ground_profile(s0, &a)
+			ground_profile(s1, &b)
+			for j in 0 ..< GROUND_POINTS - 1 {
+				mesh_builder_quad(&mb, a[j], a[j + 1], b[j + 1], b[j], strip_color(i, j), -1.0)
+			}
+			if s1.kind == .Void do ground_wall(&mb, s1)
+		} else if s0.kind == .Platform {
+			a, b: [PLATFORM_POINTS]rl.Vector3
+			qa, qb: [5]rl.Vector3
+			platform_profile(s0, &a)
+			platform_profile(s1, &b)
+			for j in 0 ..< PLATFORM_POINTS - 1 {
+				mesh_builder_quad(&mb, a[j], a[j + 1], b[j + 1], b[j], platform_color(i, j), -1.0)
+			}
+			platform_hull(s0, &qa)
+			platform_hull(s1, &qb)
+			for j in 0 ..< 4 {
+				col := theme.side if (j == 0 || j == 3) else theme.under
+				sh := f32(0.82) if (j == 0 || j == 3) else (f32(0.62) if ((i / 7) % 2) != 0 else f32(0.55))
+				mesh_builder_quad(&mb, qa[j], qa[j + 1], qb[j + 1], qb[j], col, sh)
+			}
+			if i == 0 || track_state.samples[i - 1].kind != .Platform do platform_cap(&mb, s0)
+			if s1.kind != .Platform do platform_cap(&mb, s1)
+		} else if !track_state.floating {
+			a, b: [GROUND_POINTS]rl.Vector3
+			ground_profile(s0, &a)
+			ground_profile(s1, &b)
+			p0 := a[0]
+			p1 := a[GROUND_POINTS - 1]
+			p2 := b[GROUND_POINTS - 1]
+			p3 := b[0]
+			p0.y = s0.h - CANYON_DEPTH
+			p1.y = s0.h - CANYON_DEPTH
+			p2.y = s1.h - CANYON_DEPTH
+			p3.y = s1.h - CANYON_DEPTH
+			mesh_builder_quad(&mb, p0, p1, p2, p3, theme.abyss, 1.0)
+			if s1.kind == .Ground do ground_wall(&mb, s1)
+		}
+	}
+	mesh: rl.Mesh
+	mesh.vertexCount = i32(mb.count)
+	mesh.triangleCount = i32(mb.count / 3)
+	mesh.vertices = mb.vertices
+	mesh.colors = mb.colors
+	rl.UploadMesh(&mesh, false)
+	track_state.model = rl.LoadModelFromMesh(mesh)
+	track_state.model.materials[0].shader = fog_shader
+	track_state.loaded = true
+}
+
+raw_far_left:  [MAX_SAMPLES]f32
+raw_far_right: [MAX_SAMPLES]f32
+
+builder_finish :: proc(seed: u32) {
+	track_state.samples[0].px = 0.0
+	track_state.samples[0].pz = 0.0
+	track_state.samples[0].h = 0.0
+	for i in 1 ..< track_state.sample_count {
+		prev := &track_state.samples[i - 1]
+		curr := &track_state.samples[i]
+		psi_mid := (prev.psi + curr.psi) * 0.5
+		curr.px = prev.px + math.sin(psi_mid)
+		curr.pz = prev.pz + math.cos(psi_mid)
+		curr.h = prev.h - math.tan(prev.theta)
+	}
+
+	for i in 0 ..< track_state.sample_count {
+		hw := track_state.samples[i].w * 0.5
+		k := track_state.samples[i].k
+		lim := f32(0.8) / fabs_f32(k) - hw - OFF_TRACK_WIDTH if fabs_f32(k) > 1e-5 else f32(90.0)
+		lim = clamp_f32(lim, 3.0, 90.0)
+		raw_far_left[i] = lim if k < 0.0 else 90.0
+		raw_far_right[i] = lim if k > 0.0 else 90.0
+	}
+	for i in 0 ..< track_state.sample_count {
+		left_lim := f32(90.0)
+		right_lim := f32(90.0)
+		lo := i - 80
+		if lo < 0 do lo = 0
+		hi := i + 80
+		if hi >= track_state.sample_count do hi = track_state.sample_count - 1
+		for j in lo ..= hi {
+			if raw_far_left[j] < left_lim do left_lim = raw_far_left[j]
+			if raw_far_right[j] < right_lim do right_lim = raw_far_right[j]
+		}
+		track_state.samples[i].far_l = left_lim
+		track_state.samples[i].far_r = right_lim
+	}
+
+	theme := current_theme()
+	rng_state = seed
+	if !track_state.floating {
+		iter: u32 = 0
+		s := f32(5.0)
+		for s < f32(track_state.sample_count - 5) && track_state.tree_count < MAX_TREES - 2 {
+			if builder_stable_decor {
+				iter += 1
+				rng_state = seed ~ (iter * 2654435761)
+			}
+			for side := -1; side <= 1; side += 2 {
+				if frand() > 0.75 do continue
+				sm := &track_state.samples[int(s)]
+				if sm.kind == .Void do continue
+				far_limit := sm.far_l if side < 0 else sm.far_r
+				if far_limit < 4.0 do continue
+				off := frange(2.0, far_limit)
+				hw := sm.w * 0.5
+				item := &track_state.trees[track_state.tree_count]
+				track_state.tree_count += 1
+				item.s = s
+				item.hit = false
+				item.x = f32(side) * (hw + OFF_TRACK_WIDTH + off)
+				item.pos = track_position(s, item.x, sm.h + BANK_HEIGHT + off * 0.15)
+				item.scale = frange(0.6, 1.5)
+				g := int(frange(0.0, 30.0))
+				if track_state.theme == .Canyon {
+					if off > 62.0 && frand() < 0.15 {
+						item.kind = .Mesa
+						item.color = rl.Color{u8(170 + g), u8(98 + g / 2), 60, 255}
+						item.scale = frange(0.8, 1.5)
+					} else {
+						item.kind = .Cactus
+						item.color = rl.Color{u8(50 + g / 2), u8(112 + g), 58, 255}
+					}
+				} else {
+					item.kind = .Pine
+					item.color = rl.Color{u8(30 + g / 2), u8(75 + g), u8(60 + g / 2), 255}
+				}
+			}
+			s += frange(2.5, 6.0)
+		}
+	} else {
+		iter: u32 = 0
+		s := f32(5.0)
+		for s < f32(track_state.sample_count - 5) && track_state.tree_count < MAX_TREES - 2 {
+			if builder_stable_decor {
+				iter += 1
+				rng_state = seed ~ (iter * 2654435761)
+			}
+			for side := -1; side <= 1; side += 2 {
+				if frand() > 0.7 do continue
+				sm := &track_state.samples[int(s)]
+				item := &track_state.trees[track_state.tree_count]
+				track_state.tree_count += 1
+				item.s = s
+				item.hit = false
+				hw := sm.w * 0.5
+				if track_state.theme == .Neon {
+					item.kind = .Pillar
+					item.x = f32(side) * (hw + frange(7.0, 75.0))
+					item.scale = frange(40.0, 110.0)
+					item.pos = track_position(s, item.x, sm.h - frange(30.0, 80.0))
+					item.color = theme.obst1 if frand() < 0.5 else theme.obst2
+				} else {
+					item.kind = .Crystal if frand() < 0.3 else .Islet
+					item.x = f32(side) * (hw + frange(12.0, 95.0))
+					item.scale = frange(1.0, 2.6) if item.kind == .Crystal else frange(1.5, 5.5)
+					item.pos = track_position(s, item.x, sm.h + frange(-60.0, 22.0))
+					g := int(frange(0.0, 40.0))
+					if item.kind == .Crystal {
+						item.color = theme.obst1 if frand() < 0.5 else theme.obst2
+					} else {
+						item.color = rl.Color{u8(96 + g / 2), u8(180 + g / 2), 84, 255}
+					}
+				}
+			}
+			s += frange(10.0, 22.0)
+		}
+	}
+
+	sort.sort_slice(track_state.objects[:track_state.object_count], object_less)
+
+	for i in 0 ..< CHECKPOINT_COUNT {
+		cp := track_state.finish_s * f32(i + 1) / f32(CHECKPOINT_COUNT + 1)
+		for cp < track_state.finish_s - 1.0 && track_state.samples[int(cp)].kind == .Void {
+			cp += 1.0
+		}
+		track_state.checkpoints[i] = cp
+	}
+	if rl.IsWindowReady() {
+		build_track_mesh()
+	}
+}

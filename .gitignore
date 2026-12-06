@@ -1,4 +1,7 @@
 /vitesse
+/build/
 /dist/
+/tmp/
 result*
 BUILD
+.pre-commit-config.yaml

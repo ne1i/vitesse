@@ -1,0 +1,1045 @@
+#module game
+
+// Player levels (.vniv): data model, fixed-point hundredths quantization,
+// tolerant text parser, serializer, FNV-1a hash, file I/O, and track builder.
+
+#import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+
+PIECE_INFOS :: [Piece_Kind]Piece_Info{
+	.Segment = {
+		name        = "Piste",
+		param_count = 4,
+		param_names = {"longueur", "virage", "pente", "largeur", ""},
+		param_min   = {10, -180, -30, 6, 0},
+		param_max   = {600, 180, 45, 40, 0},
+		param_step  = {5, 5, 1, 1, 0},
+		param_def   = {150, 0, 18, 20, 0},
+	},
+	.Jump = {
+		name        = "Tremplin",
+		param_count = 1,
+		param_names = {"angle", "", "", "", ""},
+		param_min   = {-30, 0, 0, 0, 0},
+		param_max   = {45, 0, 0, 0, 0},
+		param_step  = {1, 0, 0, 0, 0},
+		param_def   = {24, 0, 0, 0, 0},
+	},
+	.Gap = {
+		name        = "Vide",
+		param_count = 3,
+		param_names = {"longueur", "pente du vide", "pente après", "", ""},
+		param_min   = {4, -20, -10, 0, 0},
+		param_max   = {80, 45, 45, 0, 0},
+		param_step  = {1, 1, 1, 0, 0},
+		param_def   = {22, 20, 15, 0, 0},
+	},
+	.Rollers = {
+		name        = "Bosses",
+		param_count = 5,
+		param_names = {"longueur", "pente", "amplitude", "onde", "virage"},
+		param_min   = {30, -10, 1, 20, -180},
+		param_max   = {800, 40, 20, 200, 180},
+		param_step  = {10, 1, 1, 5, 5},
+		param_def   = {250, 14, 7, 70, 0},
+	},
+	.Respawn = {
+		name        = "Reprise",
+		param_count = 1,
+		param_names = {"vitesse", "", "", "", ""},
+		param_min   = {10, 0, 0, 0, 0},
+		param_max   = {90, 0, 0, 0, 0},
+		param_step  = {1, 0, 0, 0, 0},
+		param_def   = {45, 0, 0, 0, 0},
+	},
+}
+
+LEVEL_OBJECT_NAMES :: [Level_Object_Kind]string{
+	.Pad  = "Boost",
+	.Rock = "Rocher",
+	.Tree = "Sapin",
+}
+
+LEVEL_THEME_WORDS :: [Theme_Kind]string{
+	.Snow   = "neige",
+	.Canyon = "canyon",
+	.Sky    = "ciel",
+	.Neon   = "neon",
+}
+
+LEVEL_PIECE_WORDS :: [Piece_Kind]string{
+	.Segment = "piste",
+	.Jump    = "tremplin",
+	.Gap     = "vide",
+	.Rollers = "bosses",
+	.Respawn = "reprise",
+}
+
+LEVEL_OBJECT_WORDS :: [Level_Object_Kind]string{
+	.Pad  = "boost",
+	.Rock = "rocher",
+	.Tree = "sapin",
+}
+
+level_theme_word :: proc "contextless" (theme: Theme_Kind) -> string {
+	idx := i32(theme)
+	if idx >= 0 && idx < THEME_COUNT do return LEVEL_THEME_WORDS[theme]
+	return LEVEL_THEME_WORDS[.Snow]
+}
+
+// Fixed-point hundredths helpers: identical rounding and formatting across OSes.
+level_round_div :: proc "contextless" (value: i64, step: i64) -> i64 {
+	if value >= 0 do return (value + step / 2) / step
+	return -((-value + step / 2) / step)
+}
+
+level_to_hundredths :: proc "contextless" (value: f32) -> i64 {
+	if value != value do return 0
+	clamped := value
+	if clamped > 1e7 do clamped = 1e7
+	if clamped < -1e7 do clamped = -1e7
+	return lround_f64(f64(clamped) * 100.0)
+}
+
+level_quantize_hundredths :: proc "contextless" (raw_q: i64, low: f32, high: f32, step: f32) -> i64 {
+	q_low := level_to_hundredths(low)
+	q_high := level_to_hundredths(high)
+	q_step := level_to_hundredths(step)
+	if q_step < 1 do q_step = 1
+	q := raw_q
+	if q < q_low do q = q_low
+	if q > q_high do q = q_high
+	q = level_round_div(q, q_step) * q_step
+	if q > q_high do q -= q_step
+	if q < q_low do q += q_step
+	if q < q_low do q = q_low
+	if q > q_high do q = q_high
+	return q
+}
+
+level_from_hundredths :: proc "contextless" (q: i64) -> f32 {
+	return f32(q) / 100.0
+}
+
+level_quantize :: proc "contextless" (value: f32, low: f32, high: f32, step: f32) -> f32 {
+	return level_from_hundredths(level_quantize_hundredths(level_to_hundredths(value), low, high, step))
+}
+
+level_format_hundredths :: proc "contextless" (out: []u8, raw_q: i64) -> int {
+	n := 0
+	q := raw_q
+	if q < 0 {
+		out[n] = '-'
+		n += 1
+		q = -q
+	}
+	int_part := q / 100
+	frac_part := q % 100
+	digits: [24]u8
+	digit_count := 0
+	if int_part == 0 {
+		digits[0] = '0'
+		digit_count = 1
+	} else {
+		cur := int_part
+		for cur > 0 {
+			digits[digit_count] = u8('0' + (cur % 10))
+			digit_count += 1
+			cur /= 10
+		}
+	}
+	for index := digit_count - 1; index >= 0; index -= 1 {
+		out[n] = digits[index]
+		n += 1
+	}
+	if frac_part != 0 {
+		out[n] = '.'
+		n += 1
+		out[n] = u8('0' + (frac_part / 10))
+		n += 1
+		if (frac_part % 10) != 0 {
+			out[n] = u8('0' + (frac_part % 10))
+			n += 1
+		}
+	}
+	return n
+}
+
+level_read_hundredths :: proc "contextless" (token: string) -> (value: i64, ok: bool) {
+	bytes := transmute([]u8)token
+	if len(bytes) == 0 do return 0, false
+	cursor := 0
+	sign: i64 = 1
+	if bytes[cursor] == '+' || bytes[cursor] == '-' {
+		if bytes[cursor] == '-' do sign = -1
+		cursor += 1
+	}
+	int_part: i64 = 0
+	int_digits := 0
+	for cursor < len(bytes) && bytes[cursor] >= '0' && bytes[cursor] <= '9' {
+		if int_part < 100_000_000 {
+			int_part = int_part * 10 + i64(bytes[cursor] - '0')
+		}
+		cursor += 1
+		int_digits += 1
+	}
+	frac_part: i64 = 0
+	frac_digits := 0
+	round_up := false
+	if cursor < len(bytes) && (bytes[cursor] == '.' || bytes[cursor] == ',') {
+		cursor += 1
+		for cursor < len(bytes) && bytes[cursor] >= '0' && bytes[cursor] <= '9' {
+			if frac_digits < 2 {
+				frac_part = frac_part * 10 + i64(bytes[cursor] - '0')
+			} else if frac_digits == 2 {
+				round_up = bytes[cursor] >= '5'
+			}
+			cursor += 1
+			frac_digits += 1
+		}
+	}
+	if cursor != len(bytes) || int_digits + frac_digits == 0 do return 0, false
+	if frac_digits == 1 do frac_part *= 10
+	total := int_part * 100 + frac_part + (i64(1) if round_up else i64(0))
+	return sign * total, true
+}
+
+level_piece_length :: proc "contextless" (piece: ^Level_Piece) -> int {
+	switch piece.kind {
+	case .Segment, .Gap, .Rollers:
+		return int(lround_f32(piece.params[0]))
+	case .Jump, .Respawn:
+		return 0
+	}
+	return 0
+}
+
+level_built_length :: proc "contextless" (level: ^Level, index: int, accumulated: ^int) -> int {
+	piece_len := level_piece_length(&level.pieces[index])
+	if piece_len < 0 do piece_len = 0
+	if accumulated^ + piece_len > LEVEL_MAX_LENGTH do return -1
+	accumulated^ += piece_len
+	return piece_len
+}
+
+level_total_length :: proc "contextless" (level: ^Level) -> int {
+	accumulated := 0
+	for i in 0 ..< level.piece_count {
+		_ = level_built_length(level, i, &accumulated)
+	}
+	return accumulated
+}
+
+level_piece_start :: proc "contextless" (level: ^Level, piece_index: int) -> f32 {
+	accumulated := 0
+	limit := piece_index
+	if limit > level.piece_count do limit = level.piece_count
+	for i in 0 ..< limit {
+		_ = level_built_length(level, i, &accumulated)
+	}
+	return f32(LEVEL_START_LENGTH + accumulated)
+}
+
+level_finish_s :: proc "contextless" (level: ^Level) -> f32 {
+	return level_piece_start(level, level.piece_count)
+}
+
+level_piece_at :: proc "contextless" (level: ^Level, s: f32) -> int {
+	accumulated := 0
+	for i in 0 ..< level.piece_count {
+		start := f32(LEVEL_START_LENGTH + accumulated)
+		piece_len := level_built_length(level, i, &accumulated)
+		if piece_len > 0 && s >= start && s < start + f32(piece_len) {
+			return i
+		}
+	}
+	return -1
+}
+
+level_object_s :: proc "contextless" (level: ^Level, index: int) -> f32 {
+	if index < 0 || index >= level.object_count do return 0.0
+	return level_piece_start(level, level.objects[index].piece) + level.objects[index].ds
+}
+
+level_default_piece :: proc "contextless" (kind: Piece_Kind) -> Level_Piece {
+	piece: Level_Piece
+	valid_kind := kind
+	if i32(valid_kind) < 0 || i32(valid_kind) >= PIECE_COUNT do valid_kind = .Segment
+	piece.kind = valid_kind
+	info := PIECE_INFOS[valid_kind]
+	for k in 0 ..< info.param_count {
+		piece.params[k] = info.param_def[k]
+	}
+	return piece
+}
+
+level_clamp_piece :: proc "contextless" (piece: ^Level_Piece) {
+	if i32(piece.kind) < 0 || i32(piece.kind) >= PIECE_COUNT {
+		piece^ = level_default_piece(.Segment)
+		return
+	}
+	info := PIECE_INFOS[piece.kind]
+	for k in 0 ..< 5 {
+		if k < info.param_count {
+			piece.params[k] = level_quantize(piece.params[k], info.param_min[k], info.param_max[k], info.param_step[k])
+		} else {
+			piece.params[k] = 0.0
+		}
+	}
+}
+
+level_clamp_object :: proc "contextless" (level: ^Level, obj: ^Level_Object) {
+	if i32(obj.kind) < 0 || i32(obj.kind) >= LEVEL_OBJECT_COUNT do obj.kind = .Pad
+	piece_len := f32(0.0)
+	if obj.piece >= 0 && obj.piece < level.piece_count {
+		piece_len = f32(level_piece_length(&level.pieces[obj.piece]))
+	}
+	obj.ds = level_quantize(obj.ds, 0.0, piece_len, LEVEL_OBJECT_STEP)
+	obj.x = level_quantize(obj.x, -LEVEL_MAX_LATERAL, LEVEL_MAX_LATERAL, LEVEL_OBJECT_STEP)
+	obj.radius = level_quantize(obj.radius, LEVEL_ROCK_MIN_R, LEVEL_ROCK_MAX_R, LEVEL_OBJECT_STEP) if obj.kind == .Rock else 0.0
+}
+
+level_set_name :: proc "contextless" (level: ^Level, raw_name: string) {
+	bytes := transmute([]u8)raw_name
+	start := 0
+	for start < len(bytes) && (bytes[start] == ' ' || bytes[start] == '\t') {
+		start += 1
+	}
+	cleaned: [LEVEL_NAME_MAX]u8
+	count := 0
+	for index in start ..< len(bytes) {
+		if count >= LEVEL_NAME_MAX - 1 do break
+		ch := bytes[index]
+		if ch < 0x20 || ch == 0x7f do continue
+		cleaned[count] = ch
+		count += 1
+	}
+	count = trim_incomplete_utf8(cleaned[:], count)
+	for count > 0 && (cleaned[count - 1] == ' ' || cleaned[count - 1] == '\t') {
+		count -= 1
+	}
+	if count > 0 {
+		_ = memory.bytes_copy(level.name[:count], cleaned[:count])
+		level.name_length = count
+	} else {
+		fallback := "Sans nom"
+		level.name_length = copy_into_buffer(level.name[:LEVEL_NAME_MAX - 1], fallback)
+	}
+}
+
+level_sanitize :: proc "contextless" (level: ^Level) {
+	saved: [LEVEL_NAME_MAX]u8
+	saved_len := level.name_length
+	if saved_len < 0 do saved_len = 0
+	if saved_len >= LEVEL_NAME_MAX do saved_len = LEVEL_NAME_MAX - 1
+	if saved_len > 0 do _ = memory.bytes_copy(saved[:saved_len], level.name[:saved_len])
+	level_set_name(level, transmute(string)(saved[:saved_len]))
+
+	if i32(level.theme) < 0 || i32(level.theme) >= THEME_COUNT do level.theme = .Snow
+	level.start_slope = level_quantize(level.start_slope, -30.0, 45.0, 1.0)
+	level.start_width = level_quantize(level.start_width, 6.0, 40.0, 1.0)
+	if level.piece_count < 0 do level.piece_count = 0
+	if level.piece_count > LEVEL_MAX_PIECES do level.piece_count = LEVEL_MAX_PIECES
+	for i in 0 ..< level.piece_count {
+		level_clamp_piece(&level.pieces[i])
+	}
+	if level.object_count < 0 do level.object_count = 0
+	if level.object_count > LEVEL_MAX_OBJECTS do level.object_count = LEVEL_MAX_OBJECTS
+	kept := 0
+	for i in 0 ..< level.object_count {
+		obj := level.objects[i]
+		if obj.piece < 0 || obj.piece >= level.piece_count do continue
+		level_clamp_object(level, &obj)
+		level.objects[kept] = obj
+		kept += 1
+	}
+	level.object_count = kept
+}
+
+level_validate :: proc(level: ^Level, msg_buf: []u8) -> (ok: bool, message: string) {
+	accumulated := 0
+	lips := 0
+	respawns := 0
+	skipped := 0
+	for i in 0 ..< level.piece_count {
+		if level_built_length(level, i, &accumulated) < 0 {
+			skipped += 1
+			continue
+		}
+		if level.pieces[i].kind == .Jump do lips += 1
+		if level.pieces[i].kind == .Respawn do respawns += 1
+	}
+	if level.piece_count == 0 {
+		text, _ := format.to_buffer(msg_buf, "Le niveau n'a aucune piece")
+		return false, text
+	}
+	if skipped > 0 {
+		text, _ := format.to_buffer(msg_buf, "Niveau trop long : {} piece(s) au-dela de {} m ignoree(s)", skipped, LEVEL_MAX_LENGTH)
+		return false, text
+	}
+	if lips > LEVEL_MAX_LIPS {
+		text, _ := format.to_buffer(msg_buf, "Trop de tremplins ({}, max {})", lips, LEVEL_MAX_LIPS)
+		return false, text
+	}
+	if respawns > LEVEL_MAX_RESPAWNS {
+		text, _ := format.to_buffer(msg_buf, "Trop de reprises ({}, max {})", respawns, LEVEL_MAX_RESPAWNS)
+		return false, text
+	}
+	if level.object_count > LEVEL_MAX_OBJECTS {
+		text, _ := format.to_buffer(msg_buf, "Trop d'objets (max {})", LEVEL_MAX_OBJECTS)
+		return false, text
+	}
+	return true, ""
+}
+
+level_insert_piece :: proc "contextless" (level: ^Level, at_in: int, piece: ^Level_Piece) -> bool {
+	if level.piece_count >= LEVEL_MAX_PIECES do return false
+	at := at_in
+	if at < 0 do at = 0
+	if at > level.piece_count do at = level.piece_count
+	for index := level.piece_count; index > at; index -= 1 {
+		level.pieces[index] = level.pieces[index - 1]
+	}
+	level.pieces[at] = piece^
+	level_clamp_piece(&level.pieces[at])
+	level.piece_count += 1
+	for i in 0 ..< level.object_count {
+		if level.objects[i].piece >= at do level.objects[i].piece += 1
+	}
+	return true
+}
+
+level_delete_object :: proc "contextless" (level: ^Level, index: int) {
+	if index < 0 || index >= level.object_count do return
+	for i in index ..< level.object_count - 1 {
+		level.objects[i] = level.objects[i + 1]
+	}
+	level.object_count -= 1
+}
+
+level_delete_piece :: proc "contextless" (level: ^Level, at: int) {
+	if at < 0 || at >= level.piece_count do return
+	for i in at ..< level.piece_count - 1 {
+		level.pieces[i] = level.pieces[i + 1]
+	}
+	level.piece_count -= 1
+	kept := 0
+	for i in 0 ..< level.object_count {
+		obj := level.objects[i]
+		if obj.piece == at do continue
+		if obj.piece > at do obj.piece -= 1
+		level.objects[kept] = obj
+		kept += 1
+	}
+	level.object_count = kept
+}
+
+level_add_object_at :: proc "contextless" (level: ^Level, kind: Level_Object_Kind, s: f32, x: f32) -> int {
+	if level.object_count >= LEVEL_MAX_OBJECTS || i32(kind) < 0 || i32(kind) >= LEVEL_OBJECT_COUNT do return -1
+	piece_idx := level_piece_at(level, s)
+	if piece_idx < 0 do return -1
+	obj := &level.objects[level.object_count]
+	obj^ = Level_Object{
+		kind   = kind,
+		piece  = piece_idx,
+		ds     = s - level_piece_start(level, piece_idx),
+		x      = x,
+		radius = 1.0,
+	}
+	level_clamp_object(level, obj)
+	index := level.object_count
+	level.object_count += 1
+	return index
+}
+
+level_add_piece :: proc "contextless" (level: ^Level, kind: Piece_Kind, a: f32, b: f32, c: f32, d: f32, e: f32) {
+	if level.piece_count >= LEVEL_MAX_PIECES do return
+	piece := &level.pieces[level.piece_count]
+	level.piece_count += 1
+	piece.kind = kind
+	piece.params = [5]f32{a, b, c, d, e}
+	level_clamp_piece(piece)
+}
+
+level_add_object :: proc "contextless" (level: ^Level, kind: Level_Object_Kind, ds: f32, x: f32, radius: f32) {
+	if level.object_count >= LEVEL_MAX_OBJECTS || level.piece_count == 0 do return
+	obj := &level.objects[level.object_count]
+	level.object_count += 1
+	obj^ = Level_Object{
+		kind   = kind,
+		piece  = level.piece_count - 1,
+		ds     = ds,
+		x      = x,
+		radius = radius,
+	}
+	level_clamp_object(level, obj)
+}
+
+level_new :: proc "contextless" (level: ^Level) {
+	level^ = Level{}
+	level_set_name(level, "Nouvelle piste")
+	level.theme = .Snow
+	level.floating = false
+	level.start_slope = 10.0
+	level.start_width = 24.0
+	level_add_piece(level, .Segment, 200, 0, 18, 24, 0)
+	level_add_object(level, .Pad, 110, 0, 0)
+	level_add_object(level, .Pad, 170, 0, 0)
+	level_add_piece(level, .Segment, 180, 40, 18, 22, 0)
+	level_add_object(level, .Pad, 70, 7, 0)
+	level_add_object(level, .Rock, 100, -5, 1.1)
+	level_add_object(level, .Pad, 130, 7, 0)
+	level_add_piece(level, .Segment, 40, 0, 6, 22, 0)
+	level_add_object(level, .Pad, 20, 0, 0)
+	level_add_piece(level, .Jump, 24, 0, 0, 0, 0)
+	level_add_piece(level, .Segment, 140, 0, 20, 22, 0)
+	level_add_piece(level, .Segment, 30, 0, 14, 22, 0)
+	level_add_piece(level, .Rollers, 250, 14, 7, 70, 0)
+	level_add_object(level, .Rock, 100, 4, 1.0)
+	level_add_object(level, .Rock, 170, -4, 1.0)
+	level_add_object(level, .Pad, 220, 0, 0)
+	level_add_piece(level, .Segment, 180, -45, 18, 20, 0)
+	level_add_object(level, .Pad, 60, -6, 0)
+	level_add_object(level, .Tree, 95, 3, 0)
+	level_add_object(level, .Pad, 120, -6, 0)
+	level_add_piece(level, .Segment, 60, 0, 18, 20, 0)
+}
+
+// ---------------------------------------------------------------- Serialization
+Level_Writer :: struct {
+	out:      []u8,
+	written:  int,
+	overflow: bool,
+}
+
+level_writer_put :: proc "contextless" (writer: ^Level_Writer, text: string) {
+	bytes := transmute([]u8)text
+	if writer.overflow || writer.written + len(bytes) > len(writer.out) {
+		writer.overflow = true
+		return
+	}
+	if len(bytes) > 0 {
+		_ = memory.bytes_copy(writer.out[writer.written:writer.written + len(bytes)], bytes)
+		writer.written += len(bytes)
+	}
+}
+
+level_writer_put_line :: proc "contextless" (writer: ^Level_Writer, keyword: string, values: []i64) {
+	line: [160]u8
+	pos := copy_into_buffer(line[:], keyword)
+	for value in values {
+		line[pos] = ' '
+		pos += 1
+		pos += level_format_hundredths(line[pos:], value)
+	}
+	line[pos] = '\n'
+	pos += 1
+	level_writer_put(writer, transmute(string)(line[:pos]))
+}
+
+level_serialize :: proc "contextless" (level: ^Level, out: []u8) -> int {
+	writer := Level_Writer{out = out}
+	level_writer_put(&writer, "VITESSE-NIVEAU 1\n")
+	level_writer_put(&writer, "nom ")
+	name := level_name_string(level)
+	level_writer_put(&writer, name if len(name) > 0 else "Sans nom")
+	level_writer_put(&writer, "\n")
+	level_writer_put(&writer, "theme ")
+	level_writer_put(&writer, level_theme_word(level.theme))
+	level_writer_put(&writer, "\n")
+	level_writer_put(&writer, "suspendu 1\n" if level.floating else "suspendu 0\n")
+
+	q: [5]i64
+	q[0] = level_to_hundredths(level.start_slope)
+	q[1] = level_to_hundredths(level.start_width)
+	level_writer_put_line(&writer, "depart", q[:2])
+
+	limit := level.piece_count
+	if limit > LEVEL_MAX_PIECES do limit = LEVEL_MAX_PIECES
+	for i in 0 ..< limit {
+		piece := &level.pieces[i]
+		if i32(piece.kind) < 0 || i32(piece.kind) >= PIECE_COUNT do continue
+		np := PIECE_INFOS[piece.kind].param_count
+		for k in 0 ..< np {
+			q[k] = level_to_hundredths(piece.params[k])
+		}
+		level_writer_put_line(&writer, LEVEL_PIECE_WORDS[piece.kind], q[:np])
+		for j in 0 ..< level.object_count {
+			obj := &level.objects[j]
+			if obj.piece != i || i32(obj.kind) < 0 || i32(obj.kind) >= LEVEL_OBJECT_COUNT do continue
+			q[0] = level_to_hundredths(obj.ds)
+			q[1] = level_to_hundredths(obj.x)
+			q[2] = level_to_hundredths(obj.radius)
+			count := 3 if obj.kind == .Rock else 2
+			level_writer_put_line(&writer, LEVEL_OBJECT_WORDS[obj.kind], q[:count])
+		}
+	}
+	if writer.overflow do return -1
+	return writer.written
+}
+
+level_hash_scratch: [LEVEL_TEXT_MAX]u8
+
+level_hash :: proc "contextless" (level: ^Level) -> u32 {
+	written := level_serialize(level, level_hash_scratch[:])
+	if written < 0 do written = 0
+	return fnv1a_32(level_hash_scratch[:written])
+}
+
+// ---------------------------------------------------------------- Parsing
+level_append_warning :: proc(err_buf: []u8, err_len: ^int, warn_count: ^int, message: string) {
+	if len(err_buf) == 0 do return
+	warn_count^ += 1
+	if warn_count^ > 6 do return
+	text := "(autres avertissements...)" if warn_count^ == 6 else message
+	if err_len^ > 0 && err_len^ < len(err_buf) {
+		err_buf[err_len^] = '\n'
+		err_len^ += 1
+	}
+	remaining := len(err_buf) - err_len^
+	if remaining > 0 {
+		copied := copy_into_buffer(err_buf[err_len^:len(err_buf)], text)
+		err_len^ += copied
+	}
+}
+
+level_truncate_display :: proc "contextless" (text: string, limit: int) -> string {
+	if len(text) <= limit do return text
+	return text[:limit]
+}
+
+level_parse :: proc(level: ^Level, text: string, err_buf: []u8) -> (ok: bool, err_msg: string) {
+	alloc := os.heap_allocator()
+	parsed, alloc_err := memory.new(Level, alloc)
+	if alloc_err != .None {
+		msg, _ := format.to_buffer(err_buf, "Memoire insuffisante")
+		return false, msg
+	}
+	defer memory.free(parsed, alloc)
+
+	level_new(parsed)
+	parsed.piece_count = 0
+	parsed.object_count = 0
+
+	bytes := transmute([]u8)text
+	cursor := 0
+	if len(bytes) >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+		cursor = 3
+	}
+
+	has_header := false
+	truncated := false
+	has_piece := false
+	warn_count := 0
+	err_len := 0
+	line_number := 0
+	accumulated := 0
+	lips := 0
+	respawns := 0
+	current_piece := -1
+
+	msg_scratch: [256]u8
+
+	for cursor < len(bytes) {
+		line_number += 1
+		line_start := cursor
+		for cursor < len(bytes) && bytes[cursor] != '\n' && bytes[cursor] != '\r' {
+			cursor += 1
+		}
+		line_end := cursor
+		if cursor < len(bytes) && bytes[cursor] == '\r' do cursor += 1
+		if cursor < len(bytes) && bytes[cursor] == '\n' do cursor += 1
+
+		if line_end - line_start > 1023 do line_end = line_start + 1023
+		line_slice := bytes[line_start:line_end]
+
+		pos := 0
+		for pos < len(line_slice) && (line_slice[pos] == ' ' || line_slice[pos] == '\t') {
+			pos += 1
+		}
+		if pos >= len(line_slice) || line_slice[pos] == '#' do continue
+
+		kw_start := pos
+		for pos < len(line_slice) && line_slice[pos] != ' ' && line_slice[pos] != '\t' {
+			pos += 1
+		}
+		keyword := transmute(string)(line_slice[kw_start:pos])
+		for pos < len(line_slice) && (line_slice[pos] == ' ' || line_slice[pos] == '\t') {
+			pos += 1
+		}
+		rest := transmute(string)(line_slice[pos:])
+
+		if !has_header {
+			if !ascii_equal_fold(keyword, "VITESSE-NIVEAU") {
+				msg, _ := format.to_buffer(err_buf, "Ligne {} : ce fichier n'est pas un niveau VITESSE (en-tete VITESSE-NIVEAU attendue)", line_number)
+				return false, msg
+			}
+			ver_end := pos
+			for ver_end < len(line_slice) && line_slice[ver_end] != ' ' && line_slice[ver_end] != '\t' && line_slice[ver_end] != '#' {
+				ver_end += 1
+			}
+			ver_tok := transmute(string)(line_slice[pos:ver_end])
+			ver_q, ver_ok := level_read_hundredths(ver_tok)
+			if !ver_ok || ver_q < 100 {
+				msg, _ := format.to_buffer(err_buf, "Ligne {} : version du format illisible", line_number)
+				return false, msg
+			}
+			if ver_q > 100 {
+				level_append_warning(err_buf, &err_len, &warn_count, "Format plus recent que le jeu : certaines instructions peuvent etre ignorees")
+			}
+			has_header = true
+			continue
+		}
+
+		if ascii_equal_fold(keyword, "nom") {
+			level_set_name(parsed, rest)
+			continue
+		}
+
+		args: [8]string
+		arg_count := 0
+		scan := pos
+		for scan < len(line_slice) && line_slice[scan] != '#' {
+			arg_start := scan
+			for scan < len(line_slice) && line_slice[scan] != ' ' && line_slice[scan] != '\t' {
+				scan += 1
+			}
+			if arg_count < 8 {
+				args[arg_count] = transmute(string)(line_slice[arg_start:scan])
+			}
+			arg_count += 1
+			for scan < len(line_slice) && (line_slice[scan] == ' ' || line_slice[scan] == '\t') {
+				scan += 1
+			}
+		}
+
+		if ascii_equal_fold(keyword, "theme") {
+			found_theme := -1
+			if arg_count > 0 {
+				for t in 0 ..< THEME_COUNT {
+					if ascii_equal_fold(args[0], LEVEL_THEME_WORDS[Theme_Kind(t)]) {
+						found_theme = t
+					}
+				}
+				if found_theme < 0 && args[0] == "néon" {
+					found_theme = int(Theme_Kind.Neon)
+				}
+			}
+			if found_theme < 0 {
+				msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : theme inconnu (neige, canyon, ciel ou neon), neige utilise", line_number)
+				level_append_warning(err_buf, &err_len, &warn_count, msg)
+				found_theme = int(Theme_Kind.Snow)
+			}
+			parsed.theme = Theme_Kind(found_theme)
+			continue
+		}
+
+		if ascii_equal_fold(keyword, "suspendu") {
+			flag_val: i64 = 0
+			if arg_count > 0 && (ascii_equal_fold(args[0], "oui") || ascii_equal_fold(args[0], "vrai")) {
+				flag_val = 100
+			} else if arg_count > 0 && (ascii_equal_fold(args[0], "non") || ascii_equal_fold(args[0], "faux")) {
+				flag_val = 0
+			} else {
+				read_ok := false
+				if arg_count > 0 {
+					flag_val, read_ok = level_read_hundredths(args[0])
+				}
+				if !read_ok {
+					msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : suspendu attend 0 ou 1", line_number)
+					level_append_warning(err_buf, &err_len, &warn_count, msg)
+					flag_val = 0
+				}
+			}
+			parsed.floating = flag_val != 0
+			continue
+		}
+
+		// Numeric instructions: kind 0 = depart, 1 = piece, 2 = object.
+		inst_kind := -1
+		inst_type := -1
+		param_count := 0
+		if ascii_equal_fold(keyword, "depart") || keyword == "départ" {
+			inst_kind = 0
+			param_count = 2
+		}
+		if inst_kind < 0 {
+			for t in 0 ..< PIECE_COUNT {
+				if ascii_equal_fold(keyword, LEVEL_PIECE_WORDS[Piece_Kind(t)]) {
+					inst_kind = 1
+					inst_type = t
+					param_count = PIECE_INFOS[Piece_Kind(t)].param_count
+					break
+				}
+			}
+		}
+		if inst_kind < 0 {
+			for t in 0 ..< LEVEL_OBJECT_COUNT {
+				if ascii_equal_fold(keyword, LEVEL_OBJECT_WORDS[Level_Object_Kind(t)]) {
+					inst_kind = 2
+					inst_type = t
+					param_count = 3 if Level_Object_Kind(t) == .Rock else 2
+					break
+				}
+			}
+		}
+		if inst_kind < 0 {
+			msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : instruction inconnue \"{}\" ignoree", line_number, level_truncate_display(keyword, 40))
+			level_append_warning(err_buf, &err_len, &warn_count, msg)
+			continue
+		}
+
+		q: [5]i64
+		for k in 0 ..< param_count {
+			if k >= arg_count {
+				what := ""
+				def_val := f32(0.0)
+				if inst_kind == 1 {
+					info := PIECE_INFOS[Piece_Kind(inst_type)]
+					what = info.param_names[k]
+					def_val = info.param_def[k]
+				} else if inst_kind == 2 {
+					what = "ds" if k == 0 else ("x" if k == 1 else "rayon")
+					def_val = 1.0 if k == 2 else 0.0
+				} else {
+					what = "pente" if k == 0 else "largeur"
+					def_val = 10.0 if k == 0 else 24.0
+				}
+				q[k] = level_to_hundredths(def_val)
+				def_buf: [32]u8
+				def_len := level_format_hundredths(def_buf[:], q[k])
+				msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : {} : valeur \"{}\" manquante, {} utilise",
+					line_number, level_truncate_display(keyword, 40), what, transmute(string)(def_buf[:def_len]))
+				level_append_warning(err_buf, &err_len, &warn_count, msg)
+			} else {
+				parsed_q, parsed_ok := level_read_hundredths(args[k])
+				if !parsed_ok {
+					msg, _ := format.to_buffer(err_buf, "Ligne {} : \"{}\" n'est pas un nombre ({}, valeur {})",
+						line_number, level_truncate_display(args[k], 40), level_truncate_display(keyword, 40), k + 1)
+					return false, msg
+				}
+				q[k] = parsed_q
+			}
+		}
+		if arg_count > param_count {
+			msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : {} : valeurs en trop ignorees", line_number, level_truncate_display(keyword, 40))
+			level_append_warning(err_buf, &err_len, &warn_count, msg)
+		}
+
+		if inst_kind == 0 {
+			a := level_quantize_hundredths(q[0], -30.0, 45.0, 1.0)
+			b := level_quantize_hundredths(q[1], 6.0, 40.0, 1.0)
+			if a != q[0] || b != q[1] {
+				msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : depart : valeur hors bornes corrigee", line_number)
+				level_append_warning(err_buf, &err_len, &warn_count, msg)
+			}
+			parsed.start_slope = level_from_hundredths(a)
+			parsed.start_width = level_from_hundredths(b)
+		} else if inst_kind == 1 {
+			current_piece = -1
+			if truncated do continue
+			has_piece = true
+			p_kind := Piece_Kind(inst_type)
+			piece := Level_Piece{kind = p_kind}
+			info := PIECE_INFOS[p_kind]
+			fixed := false
+			for k in 0 ..< param_count {
+				quantized := level_quantize_hundredths(q[k], info.param_min[k], info.param_max[k], info.param_step[k])
+				if quantized != q[k] do fixed = true
+				piece.params[k] = level_from_hundredths(quantized)
+			}
+			if fixed {
+				msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : {} : valeur hors bornes ou hors pas corrigee", line_number, level_truncate_display(keyword, 40))
+				level_append_warning(err_buf, &err_len, &warn_count, msg)
+			}
+			piece_len := level_piece_length(&piece)
+			if parsed.piece_count >= LEVEL_MAX_PIECES || accumulated + piece_len > LEVEL_MAX_LENGTH {
+				msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : niveau trop long (max {} pieces, {} m) : la suite est ignoree", line_number, LEVEL_MAX_PIECES, LEVEL_MAX_LENGTH)
+				level_append_warning(err_buf, &err_len, &warn_count, msg)
+				truncated = true
+				continue
+			}
+			if p_kind == .Jump {
+				lips += 1
+				if lips > LEVEL_MAX_LIPS {
+					msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : plus de {} tremplins, ignore", line_number, LEVEL_MAX_LIPS)
+					level_append_warning(err_buf, &err_len, &warn_count, msg)
+					continue
+				}
+			}
+			if p_kind == .Respawn {
+				respawns += 1
+				if respawns > LEVEL_MAX_RESPAWNS {
+					msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : plus de {} reprises, ignoree", line_number, LEVEL_MAX_RESPAWNS)
+					level_append_warning(err_buf, &err_len, &warn_count, msg)
+					continue
+				}
+			}
+			accumulated += piece_len
+			current_piece = parsed.piece_count
+			parsed.pieces[parsed.piece_count] = piece
+			parsed.piece_count += 1
+		} else {
+			if current_piece < 0 {
+				if !truncated && !(has_piece && (lips > LEVEL_MAX_LIPS || respawns > LEVEL_MAX_RESPAWNS)) {
+					msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : {} avant toute piece, ignore", line_number, level_truncate_display(keyword, 40))
+					level_append_warning(err_buf, &err_len, &warn_count, msg)
+				}
+				continue
+			}
+			if parsed.object_count >= LEVEL_MAX_OBJECTS {
+				msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : plus de {} objets, ignore", line_number, LEVEL_MAX_OBJECTS)
+				level_append_warning(err_buf, &err_len, &warn_count, msg)
+				continue
+			}
+			obj_kind := Level_Object_Kind(inst_type)
+			obj := Level_Object{
+				kind   = obj_kind,
+				piece  = current_piece,
+				ds     = level_from_hundredths(q[0]),
+				x      = level_from_hundredths(q[1]),
+				radius = level_from_hundredths(q[2]) if obj_kind == .Rock else 0.0,
+			}
+			orig := obj
+			level_clamp_object(parsed, &obj)
+			if obj.ds != orig.ds || obj.x != orig.x || obj.radius != orig.radius {
+				msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : {} : valeur hors bornes corrigee", line_number, level_truncate_display(keyword, 40))
+				level_append_warning(err_buf, &err_len, &warn_count, msg)
+			}
+			parsed.objects[parsed.object_count] = obj
+			parsed.object_count += 1
+		}
+	}
+
+	if !has_header {
+		msg, _ := format.to_buffer(err_buf, "Fichier vide : ce n'est pas un niveau VITESSE")
+		return false, msg
+	}
+	if parsed.piece_count == 0 {
+		msg, _ := format.to_buffer(err_buf, "Le niveau ne contient aucune piece")
+		return false, msg
+	}
+	level^ = parsed^
+	return true, transmute(string)(err_buf[:err_len])
+}
+
+// ---------------------------------------------------------------- Level Files
+level_dir_cache: [1100]u8
+level_dir_cache_length: int
+
+level_dir :: proc() -> string {
+	if level_dir_cache_length == 0 {
+		base := save_dir()
+		text, _ := format.to_buffer(level_dir_cache[:], "{}/niveaux", base)
+		level_dir_cache_length = len(text)
+	}
+	dir := transmute(string)(level_dir_cache[:level_dir_cache_length])
+	if !os.is_dir(dir) {
+		_ = os.make_directory_all(dir)
+	}
+	return dir
+}
+
+level_save_scratch: [LEVEL_TEXT_MAX]u8
+
+level_save :: proc(level: ^Level, file_path: string) -> bool {
+	written := level_serialize(level, level_save_scratch[:])
+	if written < 0 || len(file_path) == 0 do return false
+	tmp_buf: [1100]u8
+	tmp_path, fmt_err := format.to_buffer(tmp_buf[:], "{}.tmp", file_path)
+	if fmt_err != .None do return false
+	if os.write_entire_file(tmp_path, level_save_scratch[:written]) != .None {
+		_ = os.remove(tmp_path)
+		return false
+	}
+	_ = os.remove(file_path)
+	if os.rename(tmp_path, file_path) != .None {
+		_ = os.remove(tmp_path)
+		return false
+	}
+	return true
+}
+
+level_load :: proc(level: ^Level, file_path: string, err_buf: []u8) -> (ok: bool, err_msg: string) {
+	if len(file_path) == 0 {
+		msg, _ := format.to_buffer(err_buf, "Impossible d'ouvrir le fichier")
+		return false, msg
+	}
+	alloc := os.heap_allocator()
+	raw, read_err := os.read_entire_file(file_path, alloc)
+	if read_err != .None {
+		msg, _ := format.to_buffer(err_buf, "Impossible d'ouvrir le fichier")
+		return false, msg
+	}
+	defer memory.free(raw, alloc)
+
+	if len(raw) > LEVEL_TEXT_MAX * 4 {
+		msg, _ := format.to_buffer(err_buf, "Fichier trop gros pour un niveau")
+		return false, msg
+	}
+	for b in raw {
+		if b == 0 {
+			msg, _ := format.to_buffer(err_buf, "Ce fichier n'est pas un niveau VITESSE (fichier binaire)")
+			return false, msg
+		}
+	}
+	return level_parse(level, transmute(string)raw, err_buf)
+}
+
+// ---------------------------------------------------------------- Track Construction from Level
+level_build_track :: proc(level: ^Level) {
+	builder_begin(level_name_string(level), level.start_slope, level.start_width)
+	if level.theme != .Snow || level.floating {
+		th := level.theme if (i32(level.theme) >= 0 && i32(level.theme) < THEME_COUNT) else Theme_Kind.Snow
+		builder_style(th, level.floating)
+	}
+	builder_segment(LEVEL_START_LENGTH, 0.0, level.start_slope, level.start_width)
+	track_state.start_s = 15.0
+	width := level.start_width
+	accumulated := 0
+	limit := level.piece_count
+	if limit > LEVEL_MAX_PIECES do limit = LEVEL_MAX_PIECES
+	for i in 0 ..< limit {
+		piece := &level.pieces[i]
+		piece_len := level_built_length(level, i, &accumulated)
+		if piece_len < 0 do continue
+		s0 := builder_s()
+		switch piece.kind {
+		case .Segment:
+			if piece_len > 0 {
+				builder_segment(piece_len, piece.params[1], piece.params[2], piece.params[3])
+				width = piece.params[3]
+			}
+		case .Jump:
+			builder_lip(piece.params[0])
+		case .Gap:
+			if piece_len > 0 {
+				builder_gap(piece_len, piece.params[1], piece.params[2])
+			}
+		case .Rollers:
+			if piece_len > 0 {
+				wl := piece.params[3] if piece.params[3] >= 1.0 else f32(1.0)
+				builder_rollers(piece_len, piece.params[1], piece.params[2], wl, piece.params[4])
+			}
+		case .Respawn:
+			builder_respawn(piece.params[0])
+		}
+		for j in 0 ..< level.object_count {
+			obj := &level.objects[j]
+			if obj.piece != i do continue
+			switch obj.kind {
+			case .Pad:  builder_pad(s0 + obj.ds, obj.x)
+			case .Rock: builder_rock(s0 + obj.ds, obj.x, obj.radius)
+			case .Tree: builder_tree_obstacle(s0 + obj.ds, obj.x)
+			}
+		}
+	}
+	track_state.finish_s = builder_s()
+	builder_segment(60, 0.0, 12.0, width)
+	builder_segment(300, 0.0, 3.0, 24.0)
+	builder_stable_decor = true
+	builder_finish(0x5EED)
+	builder_stable_decor = false
+}

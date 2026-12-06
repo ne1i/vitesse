@@ -1,0 +1,718 @@
+#module game
+
+// Player physics, landing quality, trick state machine, combo scoring, and collisions.
+
+#import "std:format"
+#import "std:math"
+rl :: #import "../raylib"
+
+player_state: Player
+spray_accumulator: f32
+camera_snap_requested: bool
+fall_count: int
+
+player_speed :: proc "contextless" (p: ^Player) -> f32 {
+	if p.air do return math.sqrt(p.vh * p.vh + p.vy * p.vy)
+	return p.v
+}
+
+player_in_real_air :: proc "contextless" (p: ^Player) -> bool {
+	return p.air && p.air_time > 0.1
+}
+
+player_velocity :: proc "contextless" (p: ^Player) -> rl.Vector3 {
+	sm := sample_at(p.s)
+	dir := track_direction(sm.psi - p.a)
+	vh := p.vh if p.air else p.v * math.cos(sm.theta)
+	return rl.Vector3{dir.x * vh, p.vy, dir.z * vh}
+}
+
+player_position :: proc "contextless" (p: ^Player) -> rl.Vector3 {
+	return track_position(p.s, p.x, p.y)
+}
+
+land_burst :: proc "contextless" (p: ^Player, count: int) {
+	pos := player_position(p)
+	vel := player_velocity(p)
+	for _ in 0 ..< count {
+		spawn_particle(
+			pos,
+			rl.Vector3{vel.x * 0.8 + frange(-8.0, 8.0), frange(2.0, 7.0), vel.z * 0.8 + frange(-8.0, 8.0)},
+			frange(0.3, 0.6),
+			frange(0.06, 0.18),
+			rl.WHITE,
+		)
+	}
+}
+
+landing_error :: proc "contextless" (pitch: f32, angle: f32, slope: f32) -> f32 {
+	return fabs_f32(pitch + slope) / DEG_TO_RAD + 0.4 * fmax_f32(0.0, fabs_f32(angle) / DEG_TO_RAD - 8.0)
+}
+
+landing_color :: proc "contextless" (err: f32) -> rl.Color {
+	if err < LAND_PERFECT do return rl.Color{80, 255, 120, 255}
+	if err < LAND_GOOD do return rl.Color{220, 255, 100, 255}
+	if err < LAND_MEH do return rl.Color{255, 200, 60, 255}
+	return rl.Color{255, 70, 70, 255}
+}
+
+GRAB_NAMES :: [4]string{"", "Mute", "Indy", "Truck Driver"}
+
+trick_unit_valid :: proc "contextless" (u: ^Trick_Unit) -> bool {
+	return u.spins > 0 || u.flips > 0 || (u.grab != 0 && u.grab_time >= 0.25)
+}
+
+trick_unit_name :: proc(u: ^Trick_Unit, out: []u8) -> string {
+	rot_buf: [48]u8
+	rot := ""
+	s := u.spins
+	f := u.flips
+	if f == 0 && s > 0 {
+		rot, _ = format.to_buffer(rot_buf[:], "{} {}", "BS" if u.dir < 0 else "FS", 180 * s)
+	} else if s == 0 && f > 0 {
+		rot = "Backflip" if f == 1 else ("Double Backflip" if f == 2 else "Triple Backflip")
+	} else if f == 1 {
+		rot, _ = format.to_buffer(rot_buf[:], "{} {}", "Misty" if u.flip_first else "Rodeo", 180 * s + 360)
+	} else if f >= 2 {
+		rot, _ = format.to_buffer(rot_buf[:], "{} Cork {}", "Double" if f == 2 else "Triple", 180 * s + 180 * f + 180)
+	}
+	has_grab := u.grab > 0 && u.grab < 4 && u.grab_time >= 0.25
+	if len(rot) > 0 && has_grab {
+		res, _ := format.to_buffer(out, "{} {}", rot, GRAB_NAMES[u.grab])
+		return res
+	}
+	if len(rot) > 0 {
+		res, _ := format.to_buffer(out, "{}", rot)
+		return res
+	}
+	if has_grab {
+		res, _ := format.to_buffer(out, "{}", GRAB_NAMES[u.grab])
+		return res
+	}
+	return ""
+}
+
+trick_unit_score :: proc "contextless" (u: ^Trick_Unit) -> f32 {
+	score := 100.0 * f32(u.spins) + 250.0 * f32(u.flips)
+	if u.spins > 0 && u.flips > 0 do score *= 1.5
+	if u.grab != 0 && u.grab_time >= 0.25 {
+		score += 60.0 + 120.0 * fmin_f32(u.grab_time, 2.0) + (f32(40.0) if u.grab == 3 else f32(0.0))
+	}
+	return score
+}
+
+combo_score :: proc "contextless" (p: ^Player) -> f32 {
+	total := f32(0.0)
+	valid_count := 0
+	for i in 0 ..< p.unit_count {
+		if trick_unit_valid(&p.units[i]) {
+			total += trick_unit_score(&p.units[i])
+			valid_count += 1
+		}
+	}
+	if valid_count > 1 {
+		total *= 1.0 + 0.25 * f32(valid_count - 1)
+	}
+	return total
+}
+
+combo_name :: proc(p: ^Player, out: []u8) -> string {
+	written := 0
+	unit_buf: [64]u8
+	for i in 0 ..< p.unit_count {
+		if !trick_unit_valid(&p.units[i]) do continue
+		name := trick_unit_name(&p.units[i], unit_buf[:])
+		if written > 0 {
+			written += copy_into_buffer(out[written:], " + ")
+		}
+		written += copy_into_buffer(out[written:], name)
+	}
+	return transmute(string)(out[:written])
+}
+
+combo_bonus :: proc "contextless" (score: f32) -> f32 {
+	return clamp_f32((score - 300.0) / 2500.0, 0.0, 0.40)
+}
+
+trick_reset_air :: proc "contextless" (p: ^Player) {
+	p.pitch_hold = 0.0
+	p.trick_q_count = 0
+	p.trick_active = false
+	p.trick_chain = false
+	p.unit_open = false
+	p.unit_count = 0
+	p.flip_vis = 0.0
+}
+
+open_trick_unit :: proc "contextless" (p: ^Player) -> ^Trick_Unit {
+	if !p.unit_open {
+		if p.unit_count >= MAX_TRICK_UNITS do return nil
+		p.units[p.unit_count] = Trick_Unit{}
+		p.unit_count += 1
+		p.unit_open = true
+	}
+	return &p.units[p.unit_count - 1]
+}
+
+// Two Hermite arcs joined at midpoint with speed 1 so chained rotations never pause.
+trick_ease :: proc "contextless" (k: f32, ease_in: bool, ease_out: bool) -> f32 {
+	p0, p1, m0, m1, u: f32
+	if k < 0.5 {
+		u = k * 2.0
+		p0 = 0.0
+		p1 = 0.5
+		m0 = 0.0 if ease_in else 1.0
+		m1 = 1.0
+	} else {
+		u = (k - 0.5) * 2.0
+		p0 = 0.5
+		p1 = 1.0
+		m0 = 1.0
+		m1 = 0.0 if ease_out else 1.0
+	}
+	u2 := u * u
+	u3 := u2 * u
+	h := f32(0.5)
+	return (2.0 * u3 - 3.0 * u2 + 1.0) * p0 + (u3 - 2.0 * u2 + u) * h * m0 + (-2.0 * u3 + 3.0 * u2) * p1 + (u3 - u2) * h * m1
+}
+
+update_tricks :: proc "contextless" (p: ^Player, input: Input, dt: f32) {
+	real := p.air && p.air_time > 0.1
+	grab := 0
+	if real {
+		if input.k_pressed && p.trick_q_count < 4 {
+			p.trick_queue[p.trick_q_count] = 0
+			p.trick_dir[p.trick_q_count] = -1 if input.left else 1
+			p.trick_q_count += 1
+		}
+		if input.l_pressed && p.trick_q_count < 4 {
+			p.trick_queue[p.trick_q_count] = 1
+			p.trick_dir[p.trick_q_count] = 1
+			p.trick_q_count += 1
+		}
+		if input.grab_h && input.grab_j do grab = 3
+		else if input.grab_j do grab = 2
+		else if input.grab_h do grab = 1
+	}
+	p.grab_now = grab
+	if grab != 0 do p.grab_vis = grab
+
+	if !p.trick_active && p.trick_q_count > 0 {
+		act := p.trick_queue[0]
+		dir := p.trick_dir[0]
+		for i in 1 ..< p.trick_q_count {
+			p.trick_queue[i - 1] = p.trick_queue[i]
+			p.trick_dir[i - 1] = p.trick_dir[i]
+		}
+		p.trick_q_count -= 1
+		u := open_trick_unit(p)
+		if u != nil {
+			if u.spins == 0 && u.flips == 0 {
+				u.flip_first = act == 1
+				u.dir = dir
+			}
+			if act == 0 do u.spins += 1
+			else do u.flips += 1
+			if act == 1 do p.flip_diag = u.spins > 0
+		}
+		p.trick_ease_in = !(p.trick_chain && p.trick_cur == act && p.trick_cur_dir == dir)
+		p.trick_cur = act
+		p.trick_cur_dir = dir
+		p.trick_t = 0.0
+		p.trick_dur = SPIN_DUR if act == 0 else FLIP_DUR
+		p.trick_active = true
+		p.trick_ease_out = true
+	}
+	p.trick_chain = false
+	if grab != 0 && real {
+		u := open_trick_unit(p)
+		if u != nil {
+			u.grab_time += dt
+			if grab > u.grab do u.grab = grab
+		}
+	}
+	if p.trick_active {
+		p.trick_t += dt
+		k := clamp_f32(p.trick_t / p.trick_dur, 0.0, 1.0)
+		if k < 0.5 {
+			p.trick_ease_out = !(p.trick_q_count > 0 && p.trick_queue[0] == p.trick_cur && p.trick_dir[0] == p.trick_cur_dir)
+		}
+		sm := trick_ease(k, p.trick_ease_in, p.trick_ease_out)
+		if p.trick_cur == 0 {
+			p.spin_vis = p.spin_base + f32(p.trick_cur_dir) * 180.0 * sm
+		} else {
+			p.flip_vis = 360.0 * sm
+		}
+		if p.trick_t >= p.trick_dur {
+			if p.trick_cur == 0 {
+				p.spin_base += f32(p.trick_cur_dir) * 180.0
+				p.spin_vis = p.spin_base
+			} else {
+				p.flip_vis = 0.0
+			}
+			p.trick_active = false
+			p.trick_chain = !p.trick_ease_out
+		}
+	}
+	if p.unit_open && !p.trick_active && p.trick_q_count == 0 && grab == 0 {
+		p.unit_open = false
+	}
+	if !p.air {
+		target := round_f32(p.spin_base / 360.0) * 360.0
+		delta := target - p.spin_base
+		step := 900.0 * dt
+		p.spin_base += clamp_f32(delta, -step, step)
+		p.spin_vis = p.spin_base
+		p.flip_vis = 0.0
+	}
+	flipping := real && ((p.trick_active && p.trick_cur == 1) || (p.trick_q_count > 0 && p.trick_queue[0] == 1))
+	ct := f32(0.85) if p.tuck else (f32(1.0) if grab != 0 else (f32(0.95) if flipping else (f32(0.45) if real else f32(0.25))))
+	p.crouch += (ct - p.crouch) * fmin_f32(1.0, dt * 12.0)
+	p.grab_blend += ((f32(1.0) if grab != 0 else f32(0.0)) - p.grab_blend) * fmin_f32(1.0, dt * 16.0)
+}
+
+first_object_after :: proc "contextless" (s: f32) -> int {
+	lo := 0
+	hi := track_state.object_count
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if track_state.objects[mid].s < s do lo = mid + 1
+		else do hi = mid
+	}
+	return lo
+}
+
+start_fall :: proc(p: ^Player) {
+	p.fall_t = 0.0001
+	fall_count += 1
+	add_popup("DANS LE VIDE !", rl.Color{255, 70, 70, 255})
+	trigger_flash(rl.RED, 0.3)
+}
+
+respawn_player :: proc(p: ^Player) {
+	rs := track_state.start_s
+	rv := f32(18.0)
+	for i in 0 ..< track_state.respawn_count {
+		if track_state.respawn_s[i] <= p.last_safe_s + 0.5 {
+			rs = track_state.respawn_s[i]
+			rv = track_state.respawn_v[i]
+		}
+	}
+	meter := p.meter
+	p^ = Player{}
+	sm := sample_at(rs)
+	p.s = rs
+	p.prev_s = rs
+	p.last_safe_s = rs
+	p.v = rv
+	p.meter = meter
+	p.y = ground_height(rs, 0.0)
+	p.vy = -math.sin(sm.theta) * rv
+	p.pitch = -sm.theta
+	camera_snap_requested = true
+	add_popup("REPRISE", rl.Color{255, 220, 120, 255})
+}
+
+step_player :: proc(p: ^Player, input: Input, dt: f32) {
+	animate_player(p, dt)
+	if p.fall_t > 0.0 {
+		p.fall_t += dt
+		p.vy -= GRAVITY * dt
+		p.y += p.vy * dt
+		fs := sample_at(p.s)
+		denom := fmax_f32(0.3, 1.0 - fs.k * p.x)
+		p.prev_s = p.s
+		p.dsdt = p.vh * math.cos(p.a) / denom
+		p.s += p.dsdt * dt
+		p.x += p.vh * math.sin(p.a) * dt
+		p.a -= fs.k * p.dsdt * dt
+		if p.s > f32(track_state.sample_count - 3) do p.s = f32(track_state.sample_count - 3)
+		if p.fall_t > 0.9 do respawn_player(p)
+		return
+	}
+
+	sm := sample_at(p.s)
+	th := sm.theta
+	k := sm.k
+	target := (f32(1.0) if input.right else f32(0.0)) - (f32(1.0) if input.left else f32(0.0))
+	p.steer += (target - p.steer) * fmin_f32(1.0, dt * 18.0)
+	sp01 := clamp_f32(p.v / 100.0, 0.0, 1.0)
+	p.tuck = input.down && !player_in_real_air(p)
+	p.drift = input.drift && !player_in_real_air(p) && fabs_f32(p.steer) > 0.2
+	max_turn := lerp_f32(1.9, 1.15, sp01)
+	if p.tuck do max_turn *= 0.65
+	if p.drift do max_turn *= 1.7
+	max_turn *= 1.0 - 0.6 * p.wobble
+	boost_on := input.boost && p.meter > 0.0
+	p.boosting = boost_on
+	if boost_on {
+		p.meter -= 0.38 * dt
+		if p.meter < 0.0 do p.meter = 0.0
+	}
+	p.wobble = fmax_f32(0.0, p.wobble - dt * 1.2)
+	if !input.up do p.z_lock = false
+	p.prev_s = p.s
+	update_tricks(p, input, dt)
+	lean_target := f32(0.0) if player_in_real_air(p) else p.steer * (0.25 + 0.35 * sp01) * (f32(1.5) if p.drift else f32(1.0))
+	p.lean += (lean_target - p.lean) * fmin_f32(1.0, dt * 10.0)
+
+	if !p.air {
+		turn := p.steer * max_turn
+		p.a += turn * dt
+		drag := f32(0.0009) if p.tuck else f32(0.0016)
+		acc := GRAVITY * math.sin(th) * math.cos(p.a) - drag * p.v * p.v - 0.5
+		acc -= fabs_f32(turn) * p.v * 0.042
+		if p.drift {
+			acc -= p.v * 0.08
+			dir := 1 if p.steer > 0.0 else -1
+			if dir != p.drift_dir {
+				p.drift_dir = dir
+				p.drift_time = 0.0
+			}
+			p.drift_time += dt
+			if !boost_on && p.drift_time > 0.35 {
+				p.meter += fabs_f32(p.steer) * clamp_f32(p.v / 60.0, 0.0, 1.0) * 0.30 * dt
+			}
+		} else {
+			p.drift_time = 0.0
+		}
+		edge := fabs_f32(p.x) - sm.w * 0.5
+		if edge > 0.0 {
+			acc -= p.v * 0.2 + 1.5
+			p.meter -= 0.25 * dt
+			p.wobble = fmax_f32(p.wobble, 0.35)
+		} else if edge > -2.5 {
+			acc -= p.v * 0.10
+		}
+		if boost_on do acc += 30.0
+		p.v += acc * dt
+		if p.v < 3.0 do p.v = 3.0
+		vh := p.v * math.cos(th)
+		denom := fmax_f32(0.3, 1.0 - k * p.x)
+		p.dsdt = vh * math.cos(p.a) / denom
+		vy_prev := -math.tan(th) * p.dsdt
+		p.s += p.dsdt * dt
+		p.x += vh * math.sin(p.a) * dt
+		p.a -= k * p.dsdt * dt
+		hn := ground_height(p.s, p.x)
+		stick := input.down && has_ground(hn)
+		if input.up_pressed && !stick {
+			p.air = true
+			p.air_time = 0.0
+			p.vh = vh * 0.97
+			p.vy = vy_prev + 7.5
+			p.y += p.vy * dt
+			p.pitch = -th
+			p.z_lock = true
+			p.takeoff_pitch = p.pitch
+			trick_reset_air(p)
+			p.squash_v -= 2.0
+			land_burst(p, 10)
+		} else {
+			yb := p.y + vy_prev * dt - 0.5 * GRAVITY * dt * dt
+			th_n := sample_at(p.s).theta
+			if !has_ground(hn) || (yb > hn + 0.0005 && !stick) {
+				p.air = true
+				p.air_time = 0.0
+				p.vh = vh
+				p.vy = vy_prev - GRAVITY * dt
+				p.y = yb
+				p.pitch = -th
+				p.takeoff_pitch = p.pitch
+				trick_reset_air(p)
+			} else if yb > hn + 0.0005 {
+				d := th_n - th
+				if d > 0.0 {
+					p.v *= math.cos(d)
+					if d > 0.08 {
+						screen_shake += d * 3.0
+						land_burst(p, int(d * 60.0))
+					}
+				}
+				p.y = hn
+				p.pitch = -th_n
+				p.vy = -math.tan(th_n) * p.dsdt
+			} else {
+				p.vy = (hn - p.y) / dt
+				p.y = hn
+				p.pitch = -th_n
+			}
+		}
+	} else {
+		p.air_time += dt
+		real := player_in_real_air(p)
+		g := GRAVITY
+		if real {
+			z_up := input.up && !p.z_lock
+			if z_up || input.down do p.pitch_hold += dt
+			else do p.pitch_hold = 0.0
+			prate := 1.9 * fmin_f32(1.0, 0.37 + p.pitch_hold * 2.2)
+			if z_up {
+				p.pitch -= prate * dt
+				g *= 1.7
+			}
+			if input.down {
+				p.pitch += prate * dt
+				g *= 0.85
+			}
+		}
+		p.vy -= g * dt
+		drag := f32(0.0009) if input.down else f32(0.0016)
+		p.vh -= drag * p.vh * p.vh * dt * 0.6
+		if boost_on do p.vh += 30.0 * dt
+		turn := p.steer * 0.8 if real else p.steer * max_turn
+		p.a += turn * dt
+		denom := fmax_f32(0.3, 1.0 - k * p.x)
+		p.dsdt = p.vh * math.cos(p.a) / denom
+		x_prev := p.x
+		p.s += p.dsdt * dt
+		p.x += p.vh * math.sin(p.a) * dt
+		p.a -= k * p.dsdt * dt
+		p.y += p.vy * dt
+		hn := ground_height(p.s, p.x)
+		h_prev := ground_height(p.prev_s, x_prev)
+		if has_ground(hn) && (!has_ground(h_prev) || h_prev < hn - 1.0) && p.y < hn - 1.2 {
+			p.s = p.prev_s
+			p.x = x_prev
+			if p.vh > 8.0 {
+				add_popup("CONTRE LA PAROI !", rl.Color{255, 90, 60, 255})
+				screen_shake += 2.0
+				trigger_flash(rl.RED, 0.3)
+			}
+			p.vh *= 0.1
+			if p.vy > 0.0 do p.vy = 0.0
+			hn = NO_GROUND
+		}
+		re_stick := input.down && p.air_time < 0.1 && has_ground(hn) && p.y - hn < 0.3
+		if (has_ground(hn) && p.y <= hn) || re_stick {
+			tl := sample_at(p.s).theta
+			v_along := p.vh * math.cos(tl) - p.vy * math.sin(tl)
+			impact := -(p.vh * math.sin(tl) + p.vy * math.cos(tl))
+			p.squash_v += clamp_f32(impact * 0.07, 0.0, 3.2)
+			p.v = fmax_f32(v_along, 3.0)
+			side := fabs_f32(math.sin(p.a))
+			if side > 0.15 {
+				p.v *= 1.0 - 0.6 * (side - 0.15)
+				p.wobble = fmax_f32(p.wobble, clamp_f32(side * 1.5, 0.0, 1.0))
+			}
+			mid_trick := p.trick_active || p.trick_q_count > 0
+			combo := combo_score(p)
+			cname_buf: [160]u8
+			cname := combo_name(p, cname_buf[:])
+			if mid_trick {
+				tricks_crashed += 1
+				p.v *= 0.5
+				p.wobble = 1.0
+				p.meter = fmax_f32(0.0, p.meter - 0.2)
+				add_popup("CHUTE ! -50%", rl.Color{255, 60, 60, 255})
+				trigger_flash(rl.RED, 0.45)
+				screen_shake += 2.5
+				p.spin_base = round_f32(p.spin_vis / 180.0) * 180.0
+				p.spin_vis = p.spin_base
+				land_burst(p, 50)
+			} else if p.grab_now != 0 && combo > 0.0 {
+				p.v *= 0.75
+				p.wobble = 0.7
+				tricks_crashed += 1
+				add_popup("GRAB PAS LACHE ! -25%", rl.Color{255, 110, 60, 255})
+				trigger_flash(rl.RED, 0.3)
+				screen_shake += 1.5
+				land_burst(p, 30)
+			} else if p.air_time > 0.35 || combo > 0.0 {
+				err := landing_error(p.pitch, p.a, tl)
+				last_land_error = err
+				if combo > 0.0 {
+					if err < LAND_GOOD {
+						tricks_landed += 1
+						last_combo_name_len = copy_into_buffer(last_combo_name[:], cname)
+						last_combo_score = combo
+						if combo > best_combo_score {
+							best_combo_score = combo
+							best_combo_name_len = copy_into_buffer(best_combo_name[:], cname)
+						}
+						bonus := combo_bonus(combo)
+						p.v *= 1.0 + bonus
+						p.meter += fmin_f32(0.5, combo / 3000.0)
+						pop_buf: [200]u8
+						pop_str := ""
+						if bonus > 0.0 {
+							pop_str, _ = format.to_buffer(pop_buf[:], "{}  {} pts  +{}%", cname, int(combo), int(bonus * 100.0 + 0.5))
+						} else {
+							pop_str, _ = format.to_buffer(pop_buf[:], "{}  {} pts", cname, int(combo))
+						}
+						add_popup(pop_str, rl.Color{255, 120, 255, 255} if bonus > 0.0 else rl.Color{230, 200, 255, 255})
+						if bonus > 0.0 do trigger_flash(rl.Color{255, 120, 255, 255}, 0.25)
+					} else {
+						tricks_crashed += 1
+						add_popup("COMBO PERDU", rl.Color{255, 90, 90, 255})
+					}
+				}
+				rot := fabs_f32(-tl - p.takeoff_pitch) / DEG_TO_RAD
+				worthy := p.air_time > 1.0 || rot > 8.0
+				if err < LAND_GOOD && !worthy {
+					// Trivial clean landing: no bonus, no penalty.
+				} else if err < LAND_PERFECT {
+					p.v *= 1.10
+					p.meter += 0.25
+					add_popup("PARFAIT ! +10%", rl.Color{80, 255, 120, 255})
+					trigger_flash(rl.Color{80, 255, 120, 255}, 0.25)
+					screen_shake += 0.4
+				} else if err < LAND_GOOD {
+					p.meter += 0.10
+					add_popup("BIEN", rl.Color{200, 255, 120, 255})
+					screen_shake += 0.5
+				} else if err < LAND_MEH {
+					p.v *= 0.90
+					p.wobble = 0.4
+					add_popup("MOYEN -10%", rl.Color{255, 200, 60, 255})
+					screen_shake += 0.9
+				} else {
+					p.v *= 0.5
+					p.wobble = 1.0
+					add_popup("RATE ! -50%", rl.Color{255, 60, 60, 255})
+					trigger_flash(rl.RED, 0.35)
+					screen_shake += 2.0
+				}
+				land_burst(p, 30)
+			}
+			trick_reset_air(p)
+			p.air = false
+			p.y = hn
+			p.pitch = -tl
+			p.vy = -math.sin(tl) * p.v * math.cos(p.a)
+		}
+	}
+
+	// Track boundary limits (training cage fence or terrain edge).
+	wsm := sample_at(p.s)
+	wi := int(clamp_f32(p.s, 0.0, f32(track_state.sample_count - 1)))
+	if !track_state.floating {
+		for side := -1; side <= 1; side += 2 {
+			far_limit := track_state.samples[wi].far_l if side < 0 else track_state.samples[wi].far_r
+			lim := wsm.w * 0.5 + OFF_TRACK_WIDTH + (f32(0.0) if track_state.cage else fmax_f32(0.0, far_limit - 1.5))
+			if p.x * f32(side) > lim {
+				p.x = lim * f32(side)
+				if !track_state.cage {
+					if p.a * f32(side) > 0.0 do p.a *= 0.3
+					continue
+				}
+				if p.a * f32(side) > 0.0 {
+					im := fabs_f32(math.sin(p.a))
+					sc := 1.0 - 0.75 * im
+					p.v *= sc
+					p.vh *= sc
+					p.a = -p.a * 0.25
+					if im > 0.05 {
+						screen_shake += im * 3.0
+						if im > 0.15 do add_popup("MUR", rl.Color{255, 120, 60, 255})
+					}
+				}
+			}
+		}
+	}
+
+	// Collisions with off-track trees and track objects.
+	h_above := p.y - ground_height(p.s, p.x)
+	spd := player_speed(p)
+	if !track_state.floating && fabs_f32(p.x) > wsm.w * 0.5 + OFF_TRACK_WIDTH - 1.0 {
+		lo := 0
+		hi := track_state.tree_count
+		for lo < hi {
+			mid := (lo + hi) / 2
+			if track_state.trees[mid].s < p.prev_s - 2.0 do lo = mid + 1
+			else do hi = mid
+		}
+		for i := lo; i < track_state.tree_count && track_state.trees[i].s < p.s + 2.0; i += 1 {
+			t := &track_state.trees[i]
+			if t.kind == .Mesa do continue
+			r := 0.45 + 0.35 * t.scale
+			crossed := p.prev_s <= t.s + r && p.s >= t.s - r
+			if !t.hit && crossed && fabs_f32(p.x - t.x) < r + 0.3 && p.y - t.pos.y < 5.5 * t.scale {
+				t.hit = true
+				p.v *= 0.5
+				p.vh *= 0.5
+				p.wobble = 1.0
+				push_dir := f32(1.0) if p.x >= t.x else f32(-1.0)
+				p.x += push_dir * 0.25
+				p.a += push_dir * 0.12
+				screen_shake += 2.0
+				trigger_flash(rl.RED, 0.35)
+				add_popup("CACTUS ! -50%" if t.kind == .Cactus else "SAPIN ! -50%", rl.Color{255, 80, 60, 255})
+				land_burst(p, 40)
+			} else if !t.hit && p.prev_s < t.s && p.s >= t.s && fabs_f32(p.x - t.x) - r < 1.5 && spd > 35.0 && p.y - t.pos.y < 5.5 * t.scale {
+				t.hit = true
+				p.meter += 0.08
+				add_popup("FROLE ! +BOOST", rl.Color{255, 230, 80, 255})
+			}
+		}
+	}
+
+	for i := first_object_after(p.prev_s - 4.0); i < track_state.object_count && track_state.objects[i].s < p.s + 4.0; i += 1 {
+		o := &track_state.objects[i]
+		if o.kind == .Pad {
+			if !o.used && p.s > o.s - 3.0 && p.prev_s < o.s + 3.0 && fabs_f32(p.x - o.x) < 1.8 && h_above < 0.6 {
+				o.used = true
+				if p.air do p.vh += 14.0
+				else do p.v += 14.0
+				p.meter += 0.05
+				add_popup("BOOST +50", rl.Color{0, 220, 255, 255})
+				trigger_flash(rl.Color{0, 200, 255, 255}, 0.2)
+				screen_shake += 0.5
+			}
+			continue
+		}
+		hgt := o.radius * 1.1 if o.kind == .Rock else f32(9.0)
+		if !o.used && p.prev_s <= o.s + o.radius && p.s >= o.s - o.radius && fabs_f32(p.x - o.x) < o.radius + 0.35 && h_above < hgt {
+			o.used = true
+			p.v *= 0.45
+			p.vh *= 0.45
+			push_dir := f32(1.0) if p.x >= o.x else f32(-1.0)
+			p.x += push_dir * 0.25
+			p.a += push_dir * 0.12
+			p.meter = fmax_f32(0.0, p.meter - 0.15)
+			p.wobble = 1.0
+			screen_shake += 2.5
+			trigger_flash(rl.RED, 0.4)
+			add_popup("IMPACT -55%", rl.Color{255, 60, 60, 255})
+			land_burst(p, 40)
+		}
+		if !o.used && !o.passed && p.prev_s < o.s && p.s >= o.s {
+			o.passed = true
+			dx := fabs_f32(p.x - o.x) - o.radius
+			if dx < 1.8 && spd > 35.0 && h_above < hgt + 2.0 {
+				p.meter += 0.12
+				add_popup("FROLE ! +BOOST", rl.Color{255, 230, 80, 255})
+			}
+		}
+	}
+
+	p.meter = clamp_f32(p.meter, 0.0, 1.0)
+	if !p.air {
+		g := ground_height(p.s, p.x)
+		if has_ground(g) {
+			p.y = g
+			p.last_safe_s = p.s
+		} else {
+			gs := sample_at(p.s)
+			p.air = true
+			p.air_time = 0.0
+			p.vh = p.v * math.cos(gs.theta)
+			p.vy = -math.sin(gs.theta) * p.v
+			trick_reset_air(p)
+		}
+	}
+	if p.air && p.y < sample_at(p.s).h - 22.0 do start_fall(p)
+	off := !player_in_real_air(p) && has_ground(ground_height(p.s, p.x)) && fabs_f32(p.x) > sample_at(p.s).w * 0.5
+	if off && !p.off_track {
+		add_popup("HORS PISTE !", rl.Color{255, 60, 60, 255})
+		trigger_flash(rl.RED, 0.3)
+	}
+	p.off_track = off
+	p.off_time = p.off_time + dt if off else 0.0
+	if off do screen_shake = fmax_f32(screen_shake, 0.8)
+	if p.s > f32(track_state.sample_count - 3) {
+		p.s = f32(track_state.sample_count - 3)
+		p.v = 0.0
+		p.vh = 0.0
+	}
+}

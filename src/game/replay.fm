@@ -1,0 +1,1280 @@
+#module game
+
+// Portable .vrep replay codec (v1-v4), recorder, browser, 4-camera viewer, and file import/export.
+
+#import "base:target"
+#import "std:collections"
+#import "std:format"
+#import "std:math"
+#import "std:memory"
+#import "std:os"
+#import "std:path"
+#import "std:sort"
+#import "std:strings"
+#import "std:temporal"
+rl :: #import "../raylib"
+
+TRACK_TITLES :: [MENU_TRACK_COUNT]string{
+	"1 - INITIATION", "2 - COULOIR", "3 - VERTIGE", "4 - CANYON", "5 - ARCHIPEL", "6 - NEON", "ENTRAINEMENT",
+}
+
+TRACK_FILE_TAGS :: [MENU_TRACK_COUNT]string{
+	"Piste1", "Piste2", "Piste3", "Piste4", "Piste5", "Piste6", "Entrainement",
+}
+
+replay_header_level_name :: proc "contextless" (h: ^Replay_Header) -> string {
+	return transmute(string)(h.level_name[:h.level_name_length])
+}
+
+replay_track_title :: proc "contextless" (h: ^Replay_Header) -> string {
+	if h.track == CUSTOM_TRACK {
+		nm := replay_header_level_name(h)
+		return nm if len(nm) > 0 else "Niveau sans nom"
+	}
+	if h.track >= 0 && h.track < MENU_TRACK_COUNT do return TRACK_TITLES[h.track]
+	return "?"
+}
+
+safe_file_name :: proc "contextless" (input: string, out: []u8) -> string {
+	latin1 :: "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo_ouuuuyty"
+	bytes := transmute([]u8)input
+	k := 0
+	i := 0
+	for i < len(bytes) && k < len(out) {
+		ch := bytes[i]
+		if ch == 0xC3 && i + 1 < len(bytes) && bytes[i + 1] >= 0x80 && bytes[i + 1] < 0xC0 {
+			ch = latin1[int(bytes[i + 1] - 0x80)]
+			i += 1
+		}
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' {
+			out[k] = ch
+			k += 1
+		} else if ch >= 0x80 && (ch & 0xC0) == 0x80 {
+			// Skip UTF-8 continuation byte.
+		} else if k > 0 && out[k - 1] != '_' {
+			out[k] = '_'
+			k += 1
+		}
+		i += 1
+	}
+	for k > 0 && out[k - 1] == '_' do k -= 1
+	if k == 0 {
+		k = copy_into_buffer(out, "niveau")
+	}
+	return transmute(string)(out[:k])
+}
+
+replay_track_file_tag :: proc(h: ^Replay_Header, out: []u8) -> string {
+	if h.track != CUSTOM_TRACK {
+		if h.track >= 0 && h.track < MENU_TRACK_COUNT do return TRACK_FILE_TAGS[h.track]
+		return "Piste"
+	}
+	safe_buf: [40]u8
+	safe := safe_file_name(replay_header_level_name(h), safe_buf[:])
+	res, _ := format.to_buffer(out, "Niveau-{}", safe)
+	return res
+}
+
+// Recorder state (heap-allocated on demand)
+rec_frames: []Replay_Frame
+rec_events: []Replay_Event
+rec_frame_count: int
+rec_event_count: int
+rec_active: bool
+rec_finished: bool
+rep_time: f32
+rec_finish_time: f32
+rec_track_index: int
+rec_hash: u32
+rec_level_text: []u8
+rec_level_len: int
+rec_level_name: [LEVEL_NAME_MAX]u8
+rec_level_name_len: int
+last_replay_path: [1200]u8
+last_replay_path_len: int
+rec_seq_timestamp: i64 = -1
+rec_seq_counter: int
+
+status_message: [600]u8
+status_message_len: int
+status_timer: f32
+
+set_status :: proc(message: string) {
+	status_message_len = copy_into_buffer(status_message[:], message)
+	status_timer = 5.0
+}
+
+status_text :: proc "contextless" () -> string {
+	return transmute(string)(status_message[:status_message_len])
+}
+
+ensure_replay_buffers :: proc() {
+	if len(rec_frames) > 0 do return
+	alloc := os.heap_allocator()
+	f_slice, f_err := memory.make_slice(Replay_Frame, REPLAY_MAX_FRAMES, alloc)
+	assert(f_err == .None)
+	rec_frames = f_slice
+	e_slice, e_err := memory.make_slice(Replay_Event, REPLAY_MAX_EVENTS, alloc)
+	assert(e_err == .None)
+	rec_events = e_slice
+	l_slice, l_err := memory.allocate_bytes(LEVEL_TEXT_MAX, 1, alloc)
+	assert(l_err == .None)
+	rec_level_text = l_slice
+}
+
+// ---------------------------------------------------------------- Binary Writer / Reader
+Byte_Writer :: struct {
+	data: collections.Array(u8),
+}
+
+bw_make :: proc(initial_cap: int) -> Byte_Writer {
+	return Byte_Writer{data = collections.array_make(u8, initial_cap, os.heap_allocator())}
+}
+
+bw_destroy :: proc(bw: ^Byte_Writer) {
+	collections.destroy(&bw.data)
+}
+
+bw_u8 :: proc(bw: ^Byte_Writer, v: u32) {
+	_ = collections.append(&bw.data, u8(v & 0xFF))
+}
+
+bw_u16 :: proc(bw: ^Byte_Writer, v: u32) {
+	bw_u8(bw, v)
+	bw_u8(bw, v >> 8)
+}
+
+bw_u32 :: proc(bw: ^Byte_Writer, v: u32) {
+	bw_u16(bw, v & 0xFFFF)
+	bw_u16(bw, v >> 16)
+}
+
+bw_i16_f32 :: proc(bw: ^Byte_Writer, value: f32) {
+	q := lround_f32(value)
+	if q < -32768 do q = -32768
+	if q > 32767 do q = 32767
+	bw_u16(bw, u32(q & 0xFFFF))
+}
+
+bw_f32 :: proc(bw: ^Byte_Writer, value: f32) {
+	bw_u32(bw, transmute(u32)value)
+}
+
+bw_i64 :: proc(bw: ^Byte_Writer, value: i64) {
+	u := u64(value)
+	bw_u32(bw, u32(u & 0xFFFFFFFF))
+	bw_u32(bw, u32(u >> 32))
+}
+
+bw_bytes :: proc(bw: ^Byte_Writer, slice: []u8) {
+	_ = collections.append_slice(&bw.data, slice)
+}
+
+Byte_Reader :: struct {
+	data: []u8,
+	pos:  int,
+	err:  bool,
+}
+
+br_u8 :: proc "contextless" (r: ^Byte_Reader) -> u32 {
+	if r.pos + 1 > len(r.data) {
+		r.err = true
+		return 0
+	}
+	v := u32(r.data[r.pos])
+	r.pos += 1
+	return v
+}
+
+br_u16 :: proc "contextless" (r: ^Byte_Reader) -> u32 {
+	a := br_u8(r)
+	return a | (br_u8(r) << 8)
+}
+
+br_u32 :: proc "contextless" (r: ^Byte_Reader) -> u32 {
+	a := br_u16(r)
+	return a | (br_u16(r) << 16)
+}
+
+br_i16_f32 :: proc "contextless" (r: ^Byte_Reader) -> f32 {
+	return f32(i16(br_u16(r)))
+}
+
+br_f32 :: proc "contextless" (r: ^Byte_Reader) -> f32 {
+	u := br_u32(r)
+	f := transmute(f32)u
+	return f if is_finite_f32(f) else 0.0
+}
+
+br_i64 :: proc "contextless" (r: ^Byte_Reader) -> i64 {
+	lo := u64(br_u32(r))
+	hi := u64(br_u32(r))
+	return i64(lo | (hi << 32))
+}
+
+write_replay_file :: proc(file_path: string, h: ^Replay_Header, frames: []Replay_Frame, events: []Replay_Event, lv_text: []u8) -> bool {
+	pl := bw_make(8192)
+	defer bw_destroy(&pl)
+	out := bw_make(8192)
+	defer bw_destroy(&out)
+
+	custom := h.track == CUSTOM_TRACK
+	for i in 0 ..< h.frame_count {
+		f := &frames[i]
+		bw_f32(&pl, f.s); bw_i16_f32(&pl, f.x * 100.0); bw_f32(&pl, f.y)
+		bw_i16_f32(&pl, f.a * 10000.0); bw_i16_f32(&pl, f.pitch * 10000.0); bw_i16_f32(&pl, f.lean * 10000.0)
+		bw_i16_f32(&pl, wrap_degrees(f.spin) * 10.0); bw_i16_f32(&pl, f.flip * 10.0)
+		bw_u16(&pl, u32(clamp_f32(f.speed * 100.0, 0.0, 65535.0)))
+		bw_u8(&pl, u32(clamp_f32(f.meter * 255.0, 0.0, 255.0)))
+		bw_u8(&pl, u32(clamp_f32(f.crouch * 255.0, 0.0, 255.0)))
+		bw_u8(&pl, u32(clamp_f32(f.grab_blend * 255.0, 0.0, 255.0)))
+		bw_u8(&pl, u32(clamp_f32(f.steer, -1.0, 1.0) * 127.0 + 128.0))
+		bw_u8(&pl, u32(f.grab))
+		bw_u8(&pl, u32(transmute(u8)f.flags))
+		bw_u8(&pl, u32(clamp_f32(f.tuck_k * 255.0, 0.0, 255.0)))
+		bw_u8(&pl, u32(clamp_f32(f.air_k * 255.0, 0.0, 255.0)))
+		bw_u8(&pl, u32(clamp_f32(f.boost_k * 255.0, 0.0, 255.0)))
+		bw_i16_f32(&pl, clamp_f32(f.squash, -1.0, 1.0) * 10000.0)
+	}
+	for i in 0 ..< h.event_count {
+		ev := &events[i]
+		bw_f32(&pl, ev.t)
+		bw_u8(&pl, u32(ev.color.r)); bw_u8(&pl, u32(ev.color.g)); bw_u8(&pl, u32(ev.color.b))
+		ev_len := ev.text_length
+		if ev_len > 47 do ev_len = 47
+		bw_u8(&pl, u32(ev_len))
+		if ev_len > 0 do bw_bytes(&pl, ev.text[:ev_len])
+	}
+	if custom {
+		bw_u32(&pl, u32(len(lv_text)))
+		if len(lv_text) > 0 do bw_bytes(&pl, lv_text)
+	}
+
+	pl_slice := collections.to_slice(&pl.data)
+	comp_len: i32 = 0
+	comp := rl.CompressData(&pl_slice[0], i32(len(pl_slice)), &comp_len)
+	if comp == nil || comp_len <= 0 do return false
+	defer rl.MemFree(rawptr(comp))
+
+	bw_bytes(&out, transmute([]u8)string("VREP"))
+	bw_u16(&out, REPLAY_VERSION if custom else REPLAY_VERSION_OFFICIAL)
+	bw_u8(&out, 255 if custom else u32(h.track))
+	fl: u32 = (1 if h.finished else 0) | (2 if h.track == TRAINING_TRACK else 0) | (u32(REPLAY_FLAG_CUSTOM) if custom else 0)
+	bw_u8(&out, fl)
+	bw_f32(&out, h.finish_time)
+	bw_f32(&out, h.duration)
+	bw_u32(&out, h.track_hash)
+	bw_i64(&out, h.date)
+	bw_u8(&out, REPLAY_HZ)
+	bw_u32(&out, u32(h.frame_count))
+	bw_u32(&out, u32(h.event_count))
+	bw_u32(&out, u32(len(pl_slice)))
+	bw_u32(&out, u32(comp_len))
+	bw_u32(&out, fnv1a_32(pl_slice))
+	if custom {
+		nl := h.level_name_length
+		if nl > LEVEL_NAME_MAX - 1 do nl = LEVEL_NAME_MAX - 1
+		bw_u8(&out, u32(nl))
+		if nl > 0 do bw_bytes(&out, h.level_name[:nl])
+	}
+	bw_bytes(&out, comp[:int(comp_len)])
+	return os.write_entire_file(file_path, collections.to_slice(&out.data)) == .None
+}
+
+parse_replay :: proc(
+	data:          []u8,
+	h:             ^Replay_Header,
+	load_payload:  bool,
+) -> (
+	frames:        []Replay_Frame,
+	events:        []Replay_Event,
+	level_text:    []u8,
+	ok:            bool,
+) {
+	if len(data) < 49 do return nil, nil, nil, false
+	if transmute(string)(data[:4]) != "VREP" do return nil, nil, nil, false
+
+	r := Byte_Reader{data = data, pos = 4}
+	ver := br_u16(&r)
+	if ver < 1 || ver > REPLAY_VERSION do return nil, nil, nil, false
+	h^ = Replay_Header{version = int(ver)}
+	fbytes := u32(REPLAY_FRAME_BYTES) if ver >= 3 else u32(REPLAY_FRAME_BYTES_V2)
+	h.track = int(br_u8(&r))
+	fl := br_u8(&r)
+	h.finished = (fl & 1) != 0
+	if (fl & 2) != 0 do h.track = TRAINING_TRACK
+	custom := ver >= 4 && (fl & u32(REPLAY_FLAG_CUSTOM)) != 0
+	if custom do h.track = CUSTOM_TRACK
+	h.finish_time = br_f32(&r)
+	h.duration = br_f32(&r)
+	h.track_hash = br_u32(&r)
+	h.date = br_i64(&r)
+	hz := br_u8(&r)
+	h.frame_count = int(br_u32(&r))
+	h.event_count = int(br_u32(&r))
+	raw_len := br_u32(&r)
+	comp_len := br_u32(&r)
+	checksum := br_u32(&r)
+	if custom {
+		nl := br_u8(&r)
+		if nl > LEVEL_NAME_MAX - 1 do return nil, nil, nil, false
+		for k in 0 ..< int(nl) {
+			ch := br_u8(&r)
+			h.level_name[k] = '?' if (ch < 32 || ch == 127) else u8(ch)
+		}
+		h.level_name_length = int(nl)
+	}
+	if r.err || (h.track >= MENU_TRACK_COUNT && !custom) || hz != REPLAY_HZ ||
+	   h.frame_count < 2 || h.frame_count > REPLAY_MAX_FRAMES ||
+	   h.event_count < 0 || h.event_count > REPLAY_MAX_EVENTS {
+		return nil, nil, nil, false
+	}
+	if comp_len > u32(len(data) - r.pos) || raw_len < u32(h.frame_count) * fbytes || raw_len > 64 * 1024 * 1024 {
+		return nil, nil, nil, false
+	}
+	if !load_payload do return nil, nil, nil, true
+
+	dec_len: i32 = 0
+	dec := rl.DecompressData(&data[r.pos], i32(comp_len), &dec_len)
+	if dec == nil do return nil, nil, nil, false
+	defer rl.MemFree(rawptr(dec))
+	if dec_len < 0 || u32(dec_len) != raw_len || fnv1a_32(dec[:int(dec_len)]) != checksum {
+		return nil, nil, nil, false
+	}
+
+	alloc := os.heap_allocator()
+	fr, fr_err := memory.make_slice(Replay_Frame, h.frame_count, alloc)
+	if fr_err != .None do return nil, nil, nil, false
+	ev, ev_err := memory.make_slice(Replay_Event, h.event_count + 1, alloc)
+	if ev_err != .None {
+		memory.free(fr, alloc)
+		return nil, nil, nil, false
+	}
+
+	p := Byte_Reader{data = dec[:int(dec_len)]}
+	for i in 0 ..< h.frame_count {
+		f := &fr[i]
+		f.s = br_f32(&p); f.x = br_i16_f32(&p) / 100.0; f.y = br_f32(&p)
+		f.a = br_i16_f32(&p) / 10000.0; f.pitch = br_i16_f32(&p) / 10000.0; f.lean = br_i16_f32(&p) / 10000.0
+		f.spin = br_i16_f32(&p) / 10.0; f.flip = br_i16_f32(&p) / 10.0
+		f.speed = f32(br_u16(&p)) / 100.0
+		f.meter = f32(br_u8(&p)) / 255.0
+		f.crouch = f32(br_u8(&p)) / 255.0
+		f.grab_blend = f32(br_u8(&p)) / 255.0
+		f.steer = f32(i32(br_u8(&p)) - 128) / 127.0
+		f.grab = u8(br_u8(&p))
+		if f.grab > 3 do f.grab = 0
+		f.flags = transmute(Replay_Flags)u8(br_u8(&p))
+		if ver >= 3 {
+			f.tuck_k = f32(br_u8(&p)) / 255.0
+			f.air_k = f32(br_u8(&p)) / 255.0
+			f.boost_k = f32(br_u8(&p)) / 255.0
+			f.squash = br_i16_f32(&p) / 10000.0
+		} else {
+			f.tuck_k = 1.0 if .Tuck in f.flags else 0.0
+			f.air_k = 1.0 if .Air in f.flags else 0.0
+			f.boost_k = 1.0 if .Boost in f.flags else 0.0
+			f.squash = 0.0
+		}
+	}
+	for i in 0 ..< h.event_count {
+		e := &ev[i]
+		e.t = br_f32(&p)
+		e.color = rl.Color{u8(br_u8(&p)), u8(br_u8(&p)), u8(br_u8(&p)), 255}
+		el := int(br_u8(&p))
+		if el > 47 { p.err = true; break }
+		for k in 0 ..< el {
+			ch := br_u8(&p)
+			e.text[k] = u8(ch) if (ch >= 32 && ch < 127) else '?'
+		}
+		e.text_length = el
+	}
+	lv_bytes: []u8
+	if custom && !p.err {
+		ln := br_u32(&p)
+		if p.err || ln > LEVEL_TEXT_MAX || int(ln) > len(p.data) - p.pos {
+			p.err = true
+		} else if ln > 0 {
+			buf, b_err := memory.allocate_bytes_non_zeroed(int(ln), 1, alloc)
+			if b_err != .None {
+				p.err = true
+			} else {
+				_ = memory.bytes_copy(buf, p.data[p.pos:p.pos + int(ln)])
+				p.pos += int(ln)
+				lv_bytes = buf
+			}
+		}
+	}
+	if p.err {
+		memory.free(fr, alloc)
+		memory.free(ev, alloc)
+		if len(lv_bytes) > 0 do memory.free(lv_bytes, alloc)
+		return nil, nil, nil, false
+	}
+	return fr, ev, lv_bytes, true
+}
+
+read_replay_header :: proc(file_path: string, h: ^Replay_Header) -> bool {
+	alloc := os.heap_allocator()
+	data, err := os.read_entire_file(file_path, alloc)
+	if err != .None do return false
+	defer memory.free(data, alloc)
+	_, _, _, ok := parse_replay(data, h, false)
+	return ok
+}
+
+// ---------------------------------------------------------------- Directories & Date Formatting
+replay_dir_cache: [2][1100]u8
+replay_dir_len: [2]int
+
+replay_dir :: proc(saved: int) -> string {
+	idx := 1 if saved != 0 else 0
+	if replay_dir_len[idx] == 0 {
+		sub := "gardes" if idx != 0 else "recents"
+		text, _ := format.to_buffer(replay_dir_cache[idx][:], "{}/replays/{}", save_dir(), sub)
+		replay_dir_len[idx] = len(text)
+		_ = os.make_directory_all(text)
+	}
+	return transmute(string)(replay_dir_cache[idx][:replay_dir_len[idx]])
+}
+
+path_in_dir :: proc "contextless" (file_path: string, dir: string) -> bool {
+	if len(file_path) <= len(dir) do return false
+	if !strings.has_prefix(file_path, dir) do return false
+	sep := file_path[len(dir)]
+	return sep == '/' || sep == '\\'
+}
+
+export_dir_cache: [1100]u8
+export_dir_len: int
+
+export_dir :: proc() -> string {
+	alloc := os.heap_allocator()
+	#if target.OS == .Windows {
+		up, found := os.lookup_env("USERPROFILE", alloc)
+		defer if len(up) > 0 do memory.free(up, alloc)
+		if !found || len(up) == 0 do return "."
+		cand, _ := format.to_buffer(export_dir_cache[:], "{}\\Downloads", up)
+		if os.is_dir(cand) {
+			export_dir_len = len(cand)
+			return cand
+		}
+		export_dir_len = copy_into_buffer(export_dir_cache[:], up)
+		return transmute(string)(export_dir_cache[:export_dir_len])
+	} else {
+		home, found := os.lookup_env("HOME", alloc)
+		defer if len(home) > 0 do memory.free(home, alloc)
+		if !found || len(home) == 0 do return "."
+		xc, has_xc := os.lookup_env("XDG_CONFIG_HOME", alloc)
+		defer if len(xc) > 0 do memory.free(xc, alloc)
+		cfg_buf: [1100]u8
+		cfg_path := ""
+		if has_xc && len(xc) > 0 {
+			cfg_path, _ = format.to_buffer(cfg_buf[:], "{}/user-dirs.dirs", xc)
+		} else {
+			cfg_path, _ = format.to_buffer(cfg_buf[:], "{}/.config/user-dirs.dirs", home)
+		}
+		if os.exists(cfg_path) {
+			raw, r_err := os.read_entire_file(cfg_path, alloc)
+			if r_err == .None {
+				defer memory.free(raw, alloc)
+				txt := transmute(string)raw
+				marker :: "XDG_DOWNLOAD_DIR=\""
+				pos := strings.index(txt, marker)
+				if pos >= 0 {
+					after := txt[pos + len(marker):]
+					end_q := strings.index_byte(after, '"')
+					if end_q > 0 {
+						val := after[:end_q]
+						resolved := ""
+						if strings.has_prefix(val, "$HOME") {
+							resolved, _ = format.to_buffer(export_dir_cache[:], "{}{}", home, val[5:])
+						} else {
+							n := copy_into_buffer(export_dir_cache[:], val)
+							resolved = transmute(string)(export_dir_cache[:n])
+						}
+						if os.is_dir(resolved) {
+							export_dir_len = len(resolved)
+							return resolved
+						}
+					}
+				}
+			}
+		}
+		dl, _ := format.to_buffer(export_dir_cache[:], "{}/Downloads", home)
+		if os.is_dir(dl) { export_dir_len = len(dl); return dl }
+		dl_fr, _ := format.to_buffer(export_dir_cache[:], "{}/Téléchargements", home)
+		if os.is_dir(dl_fr) { export_dir_len = len(dl_fr); return dl_fr }
+		export_dir_len = copy_into_buffer(export_dir_cache[:], home)
+		return transmute(string)(export_dir_cache[:export_dir_len])
+	}
+}
+
+format_unix_date_file :: proc(unix_sec: i64, out: []u8) -> string {
+	dt := temporal.plain_date_time_from_instant_utc(temporal.instant_from_unix_seconds(unix_sec))
+	text, _ := format.to_buffer(out, "{:04}-{:02}-{:02}_{:02}h{:02}", dt.date.year, dt.date.month, dt.date.day, dt.time.hour, dt.time.minute)
+	return text
+}
+
+format_unix_date_short :: proc(unix_sec: i64, out: []u8) -> string {
+	dt := temporal.plain_date_time_from_instant_utc(temporal.instant_from_unix_seconds(unix_sec))
+	text, _ := format.to_buffer(out, "{:02}/{:02} {:02}:{:02}", dt.date.day, dt.date.month, dt.time.hour, dt.time.minute)
+	return text
+}
+
+format_unix_date_full :: proc(unix_sec: i64, out: []u8) -> string {
+	dt := temporal.plain_date_time_from_instant_utc(temporal.instant_from_unix_seconds(unix_sec))
+	text, _ := format.to_buffer(out, "{:02}/{:02}/{:04} {:02}:{:02}", dt.date.day, dt.date.month, dt.date.year, dt.time.hour, dt.time.minute)
+	return text
+}
+
+nice_replay_name :: proc(h: ^Replay_Header, out: []u8) -> string {
+	date_buf: [32]u8
+	date_str := format_unix_date_file(h.date, date_buf[:])
+	tag_buf: [64]u8
+	tag := replay_track_file_tag(h, tag_buf[:])
+	if h.finished {
+		m := int(h.finish_time / 60.0)
+		rem := h.finish_time - f32(m) * 60.0
+		res, _ := format.to_buffer(out, "{}_{:02}m{:06.3}s_{}", tag, m, rem, date_str)
+		return res
+	}
+	if h.track == TRAINING_TRACK {
+		res, _ := format.to_buffer(out, "{}_{}", tag, date_str)
+		return res
+	}
+	res, _ := format.to_buffer(out, "{}_abandon_{}", tag, date_str)
+	return res
+}
+
+unique_replay_path :: proc(dir: string, base: string, out: []u8) -> string {
+	cand, _ := format.to_buffer(out, "{}/{}.vrep", dir, base)
+	if !os.exists(cand) do return cand
+	for k in 2 ..< 1000 {
+		cand, _ = format.to_buffer(out, "{}/{}_{}.vrep", dir, base, k)
+		if !os.exists(cand) do return cand
+	}
+	return cand
+}
+
+same_file_contents :: proc(path_a: string, path_b: string) -> bool {
+	alloc := os.heap_allocator()
+	da, ea := os.read_entire_file(path_a, alloc)
+	if ea != .None do return false
+	defer memory.free(da, alloc)
+	db, eb := os.read_entire_file(path_b, alloc)
+	if eb != .None do return false
+	defer memory.free(db, alloc)
+	if len(da) != len(db) do return false
+	for i in 0 ..< len(da) {
+		if da[i] != db[i] do return false
+	}
+	return true
+}
+
+// ---------------------------------------------------------------- Recording
+record_event :: proc(text: string, color: rl.Color) {
+	if !rec_active || rec_event_count >= REPLAY_MAX_EVENTS do return
+	ev := &rec_events[rec_event_count]
+	rec_event_count += 1
+	ev.t = rep_time
+	ev.color = color
+	limit := len(text)
+	if limit > 47 do limit = 47
+	ev.text_length = copy_into_buffer(ev.text[:47], text[:limit])
+}
+
+start_recording :: proc() {
+	ensure_replay_buffers()
+	rec_frame_count = 0
+	rec_event_count = 0
+	rep_time = 0.0
+	rec_finished = false
+	rec_finish_time = 0.0
+	rec_track_index = current_track
+	rec_hash = current_track_hash
+	rec_active = !editor_testing
+	last_replay_path_len = 0
+	rec_level_len = 0
+	rec_level_name_len = 0
+	if current_track == CUSTOM_TRACK && rec_active {
+		n := level_serialize(current_level, rec_level_text)
+		rec_level_len = n if n > 0 else 0
+		rec_level_name_len = copy_into_buffer(rec_level_name[:], level_name_string(current_level))
+	}
+}
+
+record_frames :: proc() {
+	for rec_active && rec_frame_count < REPLAY_MAX_FRAMES && rep_time >= f32(rec_frame_count) / f32(REPLAY_HZ) {
+		f := &rec_frames[rec_frame_count]
+		rec_frame_count += 1
+		flags: Replay_Flags
+		if player_state.tuck do flags += {.Tuck}
+		if player_state.boosting do flags += {.Boost}
+		if player_state.drift do flags += {.Drift}
+		if player_in_real_air(&player_state) do flags += {.Air}
+		if player_state.flip_diag do flags += {.FlipDiag}
+		if player_state.off_track do flags += {.OffTrack}
+		f^ = Replay_Frame{
+			s          = player_state.s,
+			x          = player_state.x,
+			y          = player_state.y,
+			a          = player_state.a,
+			pitch      = player_state.pitch,
+			lean       = player_state.lean,
+			spin       = player_state.spin_vis,
+			flip       = player_state.flip_vis,
+			speed      = player_speed(&player_state),
+			meter      = player_state.meter,
+			crouch     = player_state.crouch,
+			grab_blend = player_state.grab_blend,
+			steer      = player_state.steer,
+			grab       = u8(player_state.grab_vis),
+			flags      = flags,
+			tuck_k     = player_state.tuck_k,
+			air_k      = player_state.air_k,
+			boost_k    = player_state.boost_k,
+			squash     = player_state.squash,
+		}
+	}
+}
+
+string_less :: proc(left: string, right: string) -> bool {
+	return left < right
+}
+
+prune_recent_replays :: proc() {
+	alloc := os.heap_allocator()
+	entries, err := os.read_directory(replay_dir(0), alloc)
+	if err != .None do return
+	defer os.file_info_slice_destroy(entries, alloc)
+
+	paths := collections.array_make(string, len(entries), alloc)
+	defer collections.destroy(&paths)
+	for entry in entries {
+		if !entry.is_dir && strings.has_suffix(entry.name, ".vrep") {
+			_ = collections.append(&paths, entry.fullpath)
+		}
+	}
+	list := collections.to_slice(&paths)
+	if len(list) > REPLAY_RECENT_KEEP {
+		sort.sort_slice(list, string_less)
+		for i in 0 ..< len(list) - REPLAY_RECENT_KEEP {
+			_ = os.remove(list[i])
+		}
+	}
+}
+
+finalize_replay :: proc() {
+	if !rec_active do return
+	rec_active = false
+	dur := f32(rec_frame_count) / f32(REPLAY_HZ)
+	if rec_frame_count < 2 || (!rec_finished && dur < 5.0) do return
+	now_sec, _ := temporal.instant_to_unix_seconds(temporal.instant_now())
+	h := Replay_Header{
+		track       = rec_track_index,
+		finished    = rec_finished,
+		finish_time = rec_finish_time,
+		duration    = dur,
+		track_hash  = rec_hash,
+		date        = now_sec,
+		frame_count = rec_frame_count,
+		event_count = rec_event_count,
+	}
+	if rec_track_index == CUSTOM_TRACK {
+		if rec_level_len <= 0 do return
+		h.level_name_length = copy_into_buffer(h.level_name[:], transmute(string)(rec_level_name[:rec_level_name_len]))
+	}
+	if h.date != rec_seq_timestamp {
+		rec_seq_timestamp = h.date
+		rec_seq_counter = 0
+	}
+	path_buf: [1200]u8
+	out_path := ""
+	for {
+		out_path, _ = format.to_buffer(path_buf[:], "{}/run_{:012}_{:03}.vrep", replay_dir(0), h.date, rec_seq_counter)
+		rec_seq_counter += 1
+		if !os.exists(out_path) || rec_seq_counter >= 1000 do break
+	}
+	lv_slice := rec_level_text[:rec_level_len] if rec_level_len > 0 else nil
+	if write_replay_file(out_path, &h, rec_frames[:rec_frame_count], rec_events[:rec_event_count], lv_slice) {
+		last_replay_path_len = copy_into_buffer(last_replay_path[:], out_path)
+		prune_recent_replays()
+	}
+}
+
+// ---------------------------------------------------------------- Keep / Export / Import
+open_folder :: proc(dir: string) {
+	#if target.OS == .Windows {
+		cmd := [2]string{"explorer.exe", dir}
+	} else {
+		cmd := [2]string{"xdg-open", dir}
+	}
+	proc_handle, err := os.process_start(os.Process_Desc{
+		command = cmd[:],
+		stdout  = os.null_file,
+		stderr  = os.null_file,
+	})
+	if err == .None {
+		_ = os.process_close(&proc_handle)
+	}
+}
+
+keep_replay :: proc(src: string, dest_buf: []u8) -> (dest: string, ok: bool) {
+	h: Replay_Header
+	if !read_replay_header(src, &h) {
+		set_status("Replay illisible")
+		return "", false
+	}
+	if path_in_dir(src, replay_dir(1)) {
+		n := copy_into_buffer(dest_buf, src)
+		set_status("Ce replay est deja garde")
+		return transmute(string)(dest_buf[:n]), true
+	}
+	base_buf: [128]u8
+	base := nice_replay_name(&h, base_buf[:])
+	out := unique_replay_path(replay_dir(1), base, dest_buf)
+	if os.copy_file(src, out) != .None {
+		set_status("Echec de la sauvegarde")
+		return "", false
+	}
+	set_status(frame_format("Replay garde : {}", path.base_name(out)))
+	return out, true
+}
+
+export_replay :: proc(src: string) {
+	h: Replay_Header
+	if !read_replay_header(src, &h) {
+		set_status("Replay illisible")
+		return
+	}
+	base_buf: [128]u8
+	dest_buf: [1200]u8
+	base := nice_replay_name(&h, base_buf[:])
+	dir := export_dir()
+	dest := unique_replay_path(dir, base, dest_buf[:])
+	if os.copy_file(src, dest) != .None {
+		set_status("Echec de l'export")
+		return
+	}
+	rl.SetClipboardText(to_cstring(dest))
+	set_status(frame_format("Exporte : {}  (chemin copie)", dest))
+	open_folder(dir)
+}
+
+import_replay :: proc(src: string, dest_buf: []u8) -> (dest: string, ok: bool) {
+	h: Replay_Header
+	if !read_replay_header(src, &h) {
+		set_status(frame_format("Fichier invalide : {}", path.base_name(src)))
+		return "", false
+	}
+	if path_in_dir(src, replay_dir(1)) || path_in_dir(src, replay_dir(0)) {
+		n := copy_into_buffer(dest_buf, src)
+		return transmute(string)(dest_buf[:n]), true
+	}
+	stem := path.stem(path.base_name(src))
+	clean_buf: [200]u8
+	n_clean := copy_into_buffer(clean_buf[:], stem)
+	for i in 0 ..< n_clean {
+		ch := clean_buf[i]
+		if ch == '<' || ch == '>' || ch == ':' || ch == '"' || ch == '/' || ch == '\\' || ch == '|' || ch == '?' || ch == '*' {
+			clean_buf[i] = '_'
+		}
+	}
+	base := transmute(string)(clean_buf[:n_clean])
+	cand_buf: [1200]u8
+	cand, _ := format.to_buffer(cand_buf[:], "{}/{}.vrep", replay_dir(1), base)
+	if os.exists(cand) && same_file_contents(src, cand) {
+		n := copy_into_buffer(dest_buf, cand)
+		return transmute(string)(dest_buf[:n]), true
+	}
+	out := unique_replay_path(replay_dir(1), base, dest_buf)
+	if os.copy_file(src, out) != .None {
+		set_status("Echec de l'import")
+		return "", false
+	}
+	return out, true
+}
+
+// ---------------------------------------------------------------- Replay Browser
+Replay_Item :: struct {
+	path_buf: [1200]u8,
+	path_len: int,
+	header:   Replay_Header,
+	saved:    bool,
+}
+
+replay_items: []Replay_Item
+replay_item_count: int
+replay_recent_count: int
+replay_selected: int
+replay_browser_time: f32
+replay_delete_confirm: int = -1
+replay_delete_timer: f32
+
+ensure_replay_items :: proc() {
+	if len(replay_items) > 0 do return
+	slice, err := memory.make_slice(Replay_Item, MAX_REPLAY_ITEMS, os.heap_allocator())
+	assert(err == .None)
+	replay_items = slice
+}
+
+replay_item_path :: proc "contextless" (item: ^Replay_Item) -> string {
+	return transmute(string)(item.path_buf[:item.path_len])
+}
+
+replay_item_newer :: proc(left: Replay_Item, right: Replay_Item) -> bool {
+	return left.header.date > right.header.date
+}
+
+refresh_replay_list :: proc() {
+	ensure_replay_items()
+	alloc := os.heap_allocator()
+	replay_item_count = 0
+	for saved in 0 ..< 2 {
+		start := replay_item_count
+		entries, err := os.read_directory(replay_dir(saved), alloc)
+		if err == .None {
+			for entry in entries {
+				if replay_item_count >= MAX_REPLAY_ITEMS do break
+				if entry.is_dir || !strings.has_suffix(entry.name, ".vrep") do continue
+				it := &replay_items[replay_item_count]
+				if !read_replay_header(entry.fullpath, &it.header) do continue
+				it.path_len = copy_into_buffer(it.path_buf[:], entry.fullpath)
+				it.saved = saved != 0
+				replay_item_count += 1
+			}
+			os.file_info_slice_destroy(entries, alloc)
+		}
+		sort.sort_slice(replay_items[start:replay_item_count], replay_item_newer)
+		if saved == 0 do replay_recent_count = replay_item_count
+	}
+	if replay_selected >= replay_item_count do replay_selected = replay_item_count - 1
+	if replay_selected < 0 do replay_selected = 0
+}
+
+// ---------------------------------------------------------------- Replay Viewer
+viewer_header: Replay_Header
+viewer_frames: []Replay_Frame
+viewer_events: []Replay_Event
+viewer_time: f32
+viewer_open_timer: f32
+viewer_paused: bool
+viewer_snap: bool = true
+viewer_mismatch: bool
+viewer_speed_index: int = 2
+viewer_cam_mode: int = 0
+viewer_path: [1200]u8
+viewer_path_len: int
+
+VIEWER_SPEEDS :: [5]f32{0.25, 0.5, 1.0, 2.0, 4.0}
+VIEWER_CAM_NAMES :: [4]string{"POURSUITE", "COTE", "TV", "AERIENNE"}
+
+free_viewer_buffers :: proc() {
+	alloc := os.heap_allocator()
+	if len(viewer_frames) > 0 {
+		memory.free(viewer_frames, alloc)
+		viewer_frames = nil
+	}
+	if len(viewer_events) > 0 {
+		memory.free(viewer_events, alloc)
+		viewer_events = nil
+	}
+}
+
+apply_replay_frame :: proc "contextless" (t: f32) {
+	fi := clamp_f32(t * f32(REPLAY_HZ), 0.0, f32(viewer_header.frame_count - 1))
+	i := int(fi)
+	if i >= viewer_header.frame_count - 1 do i = viewer_header.frame_count - 2
+	frac := fi - f32(i)
+	a := viewer_frames[i]
+	b := viewer_frames[i + 1]
+	if fabs_f32(b.s - a.s) > 30.0 || fabs_f32(b.y - a.y) > 8.0 do frac = 0.0
+	player_state.s = lerp_f32(a.s, b.s, frac)
+	player_state.prev_s = player_state.s
+	player_state.x = lerp_f32(a.x, b.x, frac)
+	player_state.y = lerp_f32(a.y, b.y, frac)
+	player_state.a = lerp_f32(a.a, b.a, frac)
+	player_state.pitch = lerp_f32(a.pitch, b.pitch, frac)
+	player_state.lean = lerp_f32(a.lean, b.lean, frac)
+	player_state.spin_vis = a.spin + wrap_degrees(b.spin - a.spin) * frac
+	player_state.flip_vis = lerp_f32(a.flip, b.flip, frac) if b.flip >= a.flip else (a.flip if frac < 0.5 else b.flip)
+	sp := lerp_f32(a.speed, b.speed, frac)
+	player_state.v = sp
+	player_state.vh = sp
+	player_state.vy = 0.0
+	player_state.air = .Air in a.flags
+	player_state.air_time = 1.0 if player_state.air else 0.0
+	player_state.meter = lerp_f32(a.meter, b.meter, frac)
+	player_state.crouch = lerp_f32(a.crouch, b.crouch, frac)
+	player_state.grab_blend = lerp_f32(a.grab_blend, b.grab_blend, frac)
+	player_state.steer = lerp_f32(a.steer, b.steer, frac)
+	player_state.grab_vis = int(a.grab)
+	player_state.tuck = .Tuck in a.flags
+	player_state.boosting = .Boost in a.flags
+	player_state.drift = .Drift in a.flags
+	player_state.flip_diag = .FlipDiag in a.flags
+	player_state.off_track = .OffTrack in a.flags
+	player_state.trick_active = false
+	player_state.trick_q_count = 0
+	player_state.unit_count = 0
+	if viewer_header.version >= 3 {
+		player_state.tuck_k = lerp_f32(a.tuck_k, b.tuck_k, frac)
+		player_state.air_k = lerp_f32(a.air_k, b.air_k, frac)
+		player_state.boost_k = lerp_f32(a.boost_k, b.boost_k, frac)
+		player_state.squash = lerp_f32(a.squash, b.squash, frac)
+		player_state.squash_v = 0.0
+	}
+}
+
+viewer_seek :: proc "contextless" (t: f32) {
+	viewer_time = clamp_f32(t, 0.0, viewer_header.duration)
+	for i in 0 ..< MAX_PARTICLES do particles[i].life = 0.0
+	for i in 0 ..< MAX_POPUPS do popups[i].life = 0.0
+	viewer_snap = true
+}
+
+open_viewer :: proc(file_path: string) -> bool {
+	alloc := os.heap_allocator()
+	data, r_err := os.read_entire_file(file_path, alloc)
+	if r_err != .None {
+		set_status(frame_format("Replay illisible : {}", path.base_name(file_path)))
+		return false
+	}
+	defer memory.free(data, alloc)
+
+	h: Replay_Header
+	fr, ev, lv_bytes, ok := parse_replay(data, &h, true)
+	if !ok {
+		set_status(frame_format("Replay illisible : {}", path.base_name(file_path)))
+		return false
+	}
+	if h.track == CUSTOM_TRACK {
+		tmp_lv, lv_alloc_err := memory.new(Level, alloc)
+		if lv_alloc_err != .None {
+			memory.free(fr, alloc); memory.free(ev, alloc)
+			if len(lv_bytes) > 0 do memory.free(lv_bytes, alloc)
+			return false
+		}
+		defer memory.free(tmp_lv, alloc)
+		err_buf: [200]u8
+		lok := false
+		err_msg := ""
+		if len(lv_bytes) > 0 {
+			lok, err_msg = level_parse(tmp_lv, transmute(string)lv_bytes, err_buf[:])
+			memory.free(lv_bytes, alloc)
+		}
+		if !lok {
+			memory.free(fr, alloc); memory.free(ev, alloc)
+			if len(err_msg) > 0 do set_status(frame_format("Niveau du replay illisible : {}", err_msg))
+			else do set_status("Niveau du replay illisible")
+			return false
+		}
+		current_level^ = tmp_lv^
+		loaded_track = -1
+	} else if len(lv_bytes) > 0 {
+		memory.free(lv_bytes, alloc)
+	}
+
+	finalize_replay()
+	free_viewer_buffers()
+	viewer_header = h
+	viewer_frames = fr
+	viewer_events = ev
+	viewer_header.duration = f32(viewer_header.frame_count - 1) / f32(REPLAY_HZ)
+	viewer_path_len = copy_into_buffer(viewer_path[:], file_path)
+	current_track = viewer_header.track
+	if loaded_track != current_track do load_track(current_track)
+	viewer_mismatch = viewer_header.track_hash != current_track_hash
+	for i in 0 ..< track_state.object_count {
+		track_state.objects[i].used = false
+		track_state.objects[i].passed = false
+	}
+	player_state = Player{}
+	viewer_paused = false
+	viewer_speed_index = 2
+	viewer_cam_mode = 0
+	viewer_open_timer = 0.0
+	viewer_seek(0.0)
+	apply_replay_frame(0.0)
+	reset_snow()
+	screen_state = .View
+	return true
+}
+
+replay_camera :: proc "contextless" (dt: f32) {
+	pp := player_position(&player_state)
+	sm := sample_at(player_state.s)
+	game_camera.up = v3(0, 1, 0)
+	game_camera.projection = rl.CAMERA_PERSPECTIVE
+	switch viewer_cam_mode {
+	case 0:
+		update_camera(dt, viewer_snap)
+	case 1:
+		r := track_right(sm.psi)
+		game_camera.position = rl.vector3_add(rl.vector3_add(pp, rl.vector3_scale(r, -10.0)), v3(0, 2.5, 0))
+		g := ground_height(player_state.s, player_state.x - 10.0) + 1.0
+		if game_camera.position.y < g do game_camera.position.y = g
+		game_camera.target = rl.vector3_add(rl.vector3_add(pp, rl.vector3_scale(track_direction(sm.psi), 3.0)), v3(0, 0.8, 0))
+		game_camera.fovy = 50.0
+	case 2:
+		sp := f32(150.0)
+		k := int(math.floor((player_state.s + 70.0) / sp))
+		ps := f32(k) * sp + 40.0
+		side := f32(1.0) if (k % 2) != 0 else f32(-1.0)
+		x := side * (half_width(ps) + 9.0)
+		game_camera.position = track_position(ps, x, ground_height(ps, x) + 5.0)
+		game_camera.target = rl.vector3_add(pp, v3(0, 0.7, 0))
+		dist := rl.vector3_distance(game_camera.position, game_camera.target)
+		game_camera.fovy = clamp_f32(2.0 * math.atan(7.0 / fmax_f32(dist, 1.0)) / DEG_TO_RAD, 6.0, 65.0)
+	case:
+		dd := track_direction(sm.psi - player_state.a)
+		game_camera.position = rl.vector3_add(rl.vector3_subtract(pp, rl.vector3_scale(dd, 7.0)), v3(0, 13.0, 0))
+		game_camera.target = rl.vector3_add(pp, rl.vector3_scale(dd, 4.0))
+		game_camera.fovy = 55.0
+	}
+	viewer_snap = false
+}
+
+key_nav :: proc(k1: i32, k2: i32, k3: i32) -> bool {
+	if rl.IsKeyPressed(k1) || rl.IsKeyPressedRepeat(k1) do return true
+	if rl.IsKeyPressed(k2) || rl.IsKeyPressedRepeat(k2) do return true
+	if k3 != 0 && (rl.IsKeyPressed(k3) || rl.IsKeyPressedRepeat(k3)) do return true
+	return false
+}
+
+update_viewer :: proc(dt: f32) {
+	viewer_open_timer += dt
+	if rl.IsKeyPressed(rl.KEY_ESCAPE) && viewer_open_timer > 0.25 {
+		refresh_replay_list()
+		screen_state = .Replays
+		replay_browser_time = 0.0
+		return
+	}
+	if rl.IsKeyPressed(rl.KEY_SPACE) {
+		if viewer_time >= viewer_header.duration - 0.01 do viewer_seek(0.0)
+		viewer_paused = !viewer_paused
+	}
+	if key_nav(rl.KEY_LEFT, rl.KEY_A, rl.KEY_Q) do viewer_seek(viewer_time - 5.0)
+	if key_nav(rl.KEY_RIGHT, rl.KEY_D, 0) do viewer_seek(viewer_time + 5.0)
+	if rl.IsKeyPressed(rl.KEY_UP) || rl.IsKeyPressed(rl.KEY_W) || rl.IsKeyPressed(rl.KEY_Z) {
+		if viewer_speed_index < 4 do viewer_speed_index += 1
+	}
+	if rl.IsKeyPressed(rl.KEY_DOWN) || rl.IsKeyPressed(rl.KEY_S) {
+		if viewer_speed_index > 0 do viewer_speed_index -= 1
+	}
+	if rl.IsKeyPressed(rl.KEY_C) {
+		viewer_cam_mode = (viewer_cam_mode + 1) % 4
+		viewer_snap = true
+	}
+	if rl.IsKeyPressed(rl.KEY_R) {
+		viewer_seek(0.0)
+		viewer_paused = false
+	}
+	if rl.IsKeyPressed(rl.KEY_F) {
+		dest_buf: [1200]u8
+		vp := transmute(string)(viewer_path[:viewer_path_len])
+		kept, ok := keep_replay(vp, dest_buf[:])
+		if ok do viewer_path_len = copy_into_buffer(viewer_path[:], kept)
+	}
+	if rl.IsKeyPressed(rl.KEY_E) {
+		export_replay(transmute(string)(viewer_path[:viewer_path_len]))
+	}
+
+	pdt := f32(0.0)
+	if !viewer_paused {
+		prev := viewer_time
+		pdt = dt * VIEWER_SPEEDS[viewer_speed_index]
+		viewer_time += pdt
+		if viewer_time >= viewer_header.duration {
+			viewer_time = viewer_header.duration
+			viewer_paused = true
+		}
+		for i in 0 ..< viewer_header.event_count {
+			if viewer_events[i].t > prev && viewer_events[i].t <= viewer_time {
+				ev := &viewer_events[i]
+				add_popup(transmute(string)(ev.text[:ev.text_length]), ev.color)
+			}
+		}
+	}
+	apply_replay_frame(viewer_time)
+	if viewer_header.version >= 3 {
+		player_state.anim_t += pdt
+	} else {
+		if viewer_snap {
+			player_state.tuck_k = 1.0 if player_state.tuck else 0.0
+			player_state.air_k = 1.0 if player_in_real_air(&player_state) else 0.0
+			player_state.boost_k = 1.0 if player_state.boosting else 0.0
+			player_state.squash = 0.0
+			player_state.squash_v = 0.0
+		} else if player_state.anim_prev_air && !player_state.air {
+			player_state.squash_v += 1.8
+		}
+		player_state.anim_prev_air = player_state.air
+		animate_player(&player_state, pdt)
+	}
+	replay_camera(dt)
+	update_effects(pdt, true)
+	spd := player_state.v
+	w_vol := f32(0.03) if viewer_paused else clamp_f32(math.pow(clamp_f32((spd - 5.0) / 110.0, 0.0, 1.0), f32(1.3)) * 0.5, 0.0, 0.7)
+	w_cut := 0.015 + 0.2 * clamp_f32(spd / 120.0, 0.0, 1.0)
+	set_wind_audio(w_vol, w_cut)
+}
+
+replay_item_label :: proc(h: ^Replay_Header) -> string {
+	date_buf: [32]u8
+	date_str := format_unix_date_short(h.date, date_buf[:])
+	res := format_time(h.finish_time) if h.finished else ("libre" if h.track == TRAINING_TRACK else "abandon")
+	m := int(h.duration / 60.0)
+	s := int(h.duration) % 60
+	tb_buf: [40]u8
+	title := replay_track_title(h)
+	tb_len := copy_into_buffer(tb_buf[:], title)
+	if h.track == CUSTOM_TRACK && tb_len > 22 {
+		k := trim_incomplete_utf8(tb_buf[:], 20)
+		tb_buf[k] = '.'
+		tb_buf[k + 1] = '.'
+		tb_len = k + 2
+	}
+	tb := transmute(string)(tb_buf[:tb_len])
+	return frame_format("{:<16}  {:<10}   {}   ({}:{:02})", tb, res, date_str, m, s)
+}
+
+draw_status :: proc() {
+	if status_timer <= 0.0 || status_message_len == 0 do return
+	w := rl.GetScreenWidth()
+	hh := rl.GetScreenHeight()
+	msg := status_text()
+	sz: i32 = 20
+	for sz > 12 && measure_text_f(msg, sz) > w - 40 do sz -= 2
+	bw := measure_text_f(msg, sz) + 30
+	y := hh - 112 if screen_state == .Replays else (hh - 200 if screen_state == .Levels else i32(118))
+	alpha := fmin_f32(1.0, status_timer)
+	rl.DrawRectangle(w / 2 - bw / 2, y, bw, sz + 14, rl.Color{0, 0, 0, u8(200.0 * alpha)})
+	draw_text_center(msg, w / 2, y + 7, sz, rl.Color{255, 230, 120, u8(255.0 * alpha)})
+}
+
+update_replay_browser :: proc(dt: f32) {
+	replay_browser_time += dt
+	replay_delete_timer -= dt
+	if rl.IsKeyPressed(rl.KEY_ESCAPE) && replay_browser_time > 0.25 {
+		screen_state = .Menu
+		menu_time = 0.0
+		return
+	}
+	if replay_item_count > 0 {
+		if key_nav(rl.KEY_UP, rl.KEY_W, rl.KEY_Z) do replay_selected = (replay_selected + replay_item_count - 1) % replay_item_count
+		if key_nav(rl.KEY_DOWN, rl.KEY_S, 0) do replay_selected = (replay_selected + 1) % replay_item_count
+		it := &replay_items[replay_selected]
+		it_path := replay_item_path(it)
+		if rl.IsKeyPressed(rl.KEY_ENTER) || rl.IsKeyPressed(rl.KEY_SPACE) {
+			_ = open_viewer(it_path)
+			return
+		}
+		if rl.IsKeyPressed(rl.KEY_F) {
+			dest_buf: [1200]u8
+			_, ok := keep_replay(it_path, dest_buf[:])
+			if ok do refresh_replay_list()
+		}
+		if rl.IsKeyPressed(rl.KEY_E) do export_replay(it_path)
+		if rl.IsKeyPressed(rl.KEY_X) || rl.IsKeyPressed(rl.KEY_DELETE) {
+			if replay_delete_confirm == replay_selected && replay_delete_timer > 0.0 {
+				_ = os.remove(it_path)
+				set_status("Replay supprime")
+				replay_delete_confirm = -1
+				refresh_replay_list()
+			} else {
+				replay_delete_confirm = replay_selected
+				replay_delete_timer = 2.5
+				set_status("Appuie encore sur X pour supprimer ce replay")
+			}
+		}
+	}
+}
+
+draw_replay_browser :: proc() {
+	w := rl.GetScreenWidth()
+	hh := rl.GetScreenHeight()
+	rl.DrawRectangle(0, 0, w, hh, rl.Color{10, 20, 40, 170})
+	draw_text_center_shadow("REPLAYS", w / 2, 24, 60, rl.WHITE)
+	x := w / 2 - 430
+	y: i32 = 100
+	row_h: i32 = 28
+	max_rows := int((hh - 260) / row_h)
+	if max_rows < 5 do max_rows = 5
+	sel_row := replay_selected + 1 + (1 if replay_selected >= replay_recent_count else 0)
+	total_rows := replay_item_count + 2
+	first := sel_row - max_rows / 2
+	if first > total_rows - max_rows do first = total_rows - max_rows
+	if first < 0 do first = 0
+
+	row := 0
+	for part in 0 ..< 2 {
+		a := replay_recent_count if part != 0 else 0
+		b := replay_item_count if part != 0 else replay_recent_count
+		if row >= first && row < first + max_rows {
+			hd := frame_format("GARDES ({})", b - a) if part != 0 else frame_format("DERNIERES COURSES ({} / {})", b - a, REPLAY_RECENT_KEEP)
+			draw_text_shadow(hd, x, y + i32(row - first) * row_h + 4, 20, rl.Color{255, 200, 60, 255})
+			if b == a {
+				empty_msg := "  aucun : F pour garder un replay" if part != 0 else "  aucun : termine une course !"
+				draw_text_f(empty_msg, x + 330, y + i32(row - first) * row_h + 6, 18, rl.Color{200, 210, 230, 255})
+			}
+		}
+		row += 1
+		for i in a ..< b {
+			if row >= first && row < first + max_rows {
+				ry := y + i32(row - first) * row_h
+				if i == replay_selected {
+					rl.DrawRectangle(x - 10, ry, 880, row_h - 2, rl.Color{255, 120, 20, 220})
+				}
+				draw_text_f(replay_item_label(&replay_items[i].header), x + 10, ry + 5, 20, rl.WHITE)
+			}
+			row += 1
+		}
+	}
+	draw_text_center_shadow("Z/S choisir   ENTREE regarder   F garder   E exporter   X supprimer   ECHAP menu", w / 2, hh - 80, 20, rl.WHITE)
+	draw_text_center_shadow("Importer : glisser un fichier .vrep sur la fenetre du jeu", w / 2, hh - 54, 18, rl.Color{200, 220, 255, 255})
+	draw_text_center_shadow(frame_format("Dossier : {}/replays", save_dir()), w / 2, hh - 30, 14, rl.Color{170, 185, 210, 255})
+	draw_status()
+}
+
+draw_viewer_hud :: proc() {
+	w := rl.GetScreenWidth()
+	hh := rl.GetScreenHeight()
+	draw_popups()
+	rl.DrawRectangle(10, 8, 560, 92, rl.Color{0, 0, 0, 120})
+	if (int(rl.GetTime() * 2.0) % 2) != 0 || viewer_paused {
+		rl.DrawCircle(30, 32, 9.0, rl.Color{255, 60, 60, 255})
+	}
+	draw_text_shadow("REPLAY", 46, 14, 36, rl.WHITE)
+	date_buf: [32]u8
+	date_str := format_unix_date_full(viewer_header.date, date_buf[:])
+	res := format_time(viewer_header.finish_time) if viewer_header.finished else ("libre" if viewer_header.track == TRAINING_TRACK else "abandon")
+	hl := frame_format("{}   {}   {}", replay_track_title(&viewer_header), res, date_str)
+	hs: i32 = 18
+	for hs > 10 && measure_text_f(hl, hs) > 540 do hs -= 1
+	draw_text_shadow(hl, 22, 54 + (18 - hs) / 2, hs, rl.Color{220, 230, 255, 255})
+	draw_text_shadow(frame_format("{} / {}", format_time(viewer_time), format_time(viewer_header.duration)), 22, 76, 18, rl.WHITE)
+	if viewer_mismatch {
+		draw_text_shadow("Attention : la piste a change depuis l'enregistrement, le replay peut etre decale", 22, 108, 16, rl.Color{255, 150, 80, 255})
+	}
+	st := frame_format("{}", int(player_state.v * 3.6))
+	draw_text_shadow(st, 28, hh - 160, 64, rl.Color{0, 230, 255, 255} if player_state.boosting else rl.WHITE)
+	draw_text_shadow("km/h", 28 + measure_text_f(st, 64) + 8, hh - 128, 26, rl.WHITE)
+
+	tx: i32 = 30
+	tw := w - 60
+	ty := hh - 70
+	rl.DrawRectangle(tx, ty, tw, 10, rl.Color{0, 0, 0, 150})
+	dur := fmax_f32(viewer_header.duration, 0.01)
+	rl.DrawRectangle(tx, ty, i32(f32(tw) * (viewer_time / dur)), 10, rl.Color{255, 70, 70, 255})
+	for i in 0 ..< viewer_header.event_count {
+		ex := tx + i32(f32(tw) * viewer_events[i].t / dur)
+		c := viewer_events[i].color
+		rl.DrawRectangle(ex, ty - 4, 2, 18, rl.Color{c.r, c.g, c.b, 200})
+	}
+	mode_label := ("FIN" if viewer_time >= viewer_header.duration else "PAUSE") if viewer_paused else "LECTURE"
+	draw_text_shadow(frame_format("{}   x{:g}   camera {}", mode_label, VIEWER_SPEEDS[viewer_speed_index], VIEWER_CAM_NAMES[viewer_cam_mode]), tx, ty - 28, 20, rl.Color{255, 220, 120, 255})
+	draw_text_center_shadow("ESPACE pause   Q/D -5s/+5s   Z/S vitesse   C camera   F garder   E exporter   R debut   ECHAP retour", w / 2, hh - 40, 18, rl.WHITE)
+	draw_status()
+}

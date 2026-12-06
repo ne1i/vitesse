@@ -1,0 +1,202 @@
+#module game
+
+// The 6 official tracks and the infinite training cage.
+
+track_1 :: proc() {
+	builder_begin("1 - INITIATION", 10, 24)
+	builder_segment(40, 0, 10, 24); track_state.start_s = 15
+	s0 := builder_s(); builder_segment(220, 0, 18, 24)
+	builder_pad(s0 + 120, 0); builder_pad(s0 + 190, 0)
+	c1 := builder_s(); builder_segment(200, 40, 18, 24)
+	builder_pad(c1 + 70, 8); builder_pad(c1 + 140, 8); builder_rock(c1 + 100, -6, 1.2); builder_rock(c1 + 160, -3, 1.0)
+	c2 := builder_s(); builder_segment(180, -45, 20, 22)
+	builder_pad(c2 + 90, -7); builder_rock(c2 + 50, 5, 1.0); builder_rock(c2 + 130, 0, 1.2)
+	builder_segment(60, 0, 20, 22)
+	k1 := builder_s(); builder_segment(40, 0, 6, 22); builder_lip(24); builder_segment(140, 0, 20, 22)
+	builder_pad(k1 + 22, 0)
+	builder_segment(160, 0, 18, 22)
+	r1 := builder_s(); builder_segment(30, 0, 14, 22); builder_rollers(360, 14, 7, 90, 0)
+	builder_rock(r1 + 140, -5, 1.0); builder_rock(r1 + 230, 5, 1.0); builder_pad(r1 + 300, 0)
+	c3 := builder_s(); builder_segment(220, 70, 17, 20)
+	builder_pad(c3 + 60, 6); builder_pad(c3 + 110, 6); builder_pad(c3 + 160, 6); builder_rock(c3 + 90, -2, 1.0); builder_rock(c3 + 180, 2, 1.0)
+	builder_segment(120, 0, 24, 20)
+	k2 := builder_s(); builder_segment(35, 0, 8, 20); builder_lip(28); builder_segment(110, 0, 22, 20)
+	builder_pad(k2 + 18, 3)
+	c4 := builder_s(); builder_segment(200, -50, 18, 20)
+	builder_pad(c4 + 80, -6); builder_pad(c4 + 150, -6)
+	sl := builder_s(); builder_segment(260, 0, 20, 20)
+	for i in 0 ..< 6 {
+		builder_rock(sl + 40 + f32(i) * 32, f32(3.5) if (i % 2) != 0 else f32(-3.5), 1.1)
+	}
+	builder_pad(sl + 235, 0)
+	builder_segment(40, 0, 18, 20)
+	track_state.finish_s = builder_s(); builder_segment(60, 0, 12, 22); builder_segment(300, 0, 3, 24)
+	builder_finish(101)
+}
+
+track_2 :: proc() {
+	builder_begin("2 - COULOIR", 12, 18)
+	builder_segment(40, 0, 12, 18); track_state.start_s = 15
+	a := builder_s(); builder_segment(150, 0, 20, 16); builder_pad(a + 90, 0)
+	b := builder_s(); builder_segment(150, 60, 20, 16); builder_pad(b + 50, 5); builder_pad(b + 110, 5); builder_rock(b + 80, -4, 1.0)
+	c := builder_s(); builder_segment(150, -60, 22, 16); builder_pad(c + 50, -5); builder_pad(c + 110, -5); builder_rock(c + 80, 4, 1.0)
+	g := builder_s(); builder_segment(200, 0, 22, 16)
+	builder_rock(g + 30, -5, 1.0); builder_rock(g + 30, -1.5, 1.0)
+	builder_rock(g + 75, 1.5, 1.0); builder_rock(g + 75, 5, 1.0)
+	builder_rock(g + 120, -5, 1.0); builder_rock(g + 120, -1.5, 1.0); builder_pad(g + 120, 4)
+	builder_rock(g + 165, 1.5, 1.0); builder_rock(g + 165, 5, 1.0); builder_pad(g + 165, -4)
+	k := builder_s(); builder_segment(30, 0, 6, 16); builder_lip(26); builder_segment(120, 0, 24, 18); builder_pad(k + 15, 0)
+	r := builder_s(); builder_segment(20, 0, 16, 18); builder_rollers(400, 16, 9, 70, 30)
+	builder_rock(r + 100, 3, 1.0); builder_rock(r + 200, -3, 1.0); builder_rock(r + 300, 0, 1.2)
+	h1 := builder_s(); builder_segment(120, -80, 18, 16); builder_pad(h1 + 40, -5); builder_pad(h1 + 85, -5)
+	h2 := builder_s(); builder_segment(120, 80, 18, 16); builder_pad(h2 + 40, 5); builder_pad(h2 + 85, 5)
+	builder_segment(100, 0, 26, 16)
+	k2 := builder_s(); builder_segment(30, 0, 10, 16); builder_lip(30); builder_segment(100, 0, 26, 18); builder_pad(k2 + 15, -3)
+	f := builder_s(); builder_segment(200, 30, 20, 18)
+	for i in 0 ..< 8 {
+		val := frange(1, 6)
+		builder_tree_obstacle(f + 20 + f32(i) * 22, val if (i % 2) != 0 else -val)
+	}
+	r2 := builder_s(); builder_segment(20, 0, 18, 18); builder_rollers(250, 18, 8, 60, 0); builder_pad(r2 + 150, 0)
+	c2 := builder_s(); builder_segment(150, -40, 22, 18); builder_pad(c2 + 70, -6)
+	e := builder_s(); builder_segment(150, 0, 20, 18); builder_pad(e + 40, 0); builder_pad(e + 100, 0)
+	track_state.finish_s = builder_s(); builder_segment(60, 0, 12, 20); builder_segment(300, 0, 3, 24)
+	builder_finish(202)
+}
+
+track_3 :: proc() {
+	builder_begin("3 - VERTIGE", 14, 20)
+	builder_segment(40, 0, 14, 20); track_state.start_s = 15
+	builder_segment(120, 0, 26, 20)
+	a := builder_s(); builder_segment(160, -70, 26, 18); builder_pad(a + 50, -5); builder_pad(a + 100, -5); builder_rock(a + 75, 3, 1.1)
+	builder_segment(60, 0, 28, 18)
+	k := builder_s(); builder_segment(30, 0, 10, 18); builder_lip(32); builder_segment(150, 0, 26, 20); builder_pad(k + 15, 0)
+	b := builder_s(); builder_segment(140, 90, 24, 18); builder_pad(b + 45, 5); builder_pad(b + 95, 5); builder_rock(b + 70, -5, 1.2)
+	c := builder_s(); builder_segment(140, -90, 24, 18); builder_pad(c + 45, -5); builder_pad(c + 95, -5); builder_rock(c + 70, 5, 1.2)
+	d := builder_s(); builder_segment(260, 0, 28, 18)
+	builder_scatter_rocks(d + 20, d + 240, 16, 77)
+	builder_pad(d + 60, 0); builder_pad(d + 180, 0)
+	r := builder_s(); builder_segment(20, 0, 22, 18); builder_rollers(300, 22, 10, 65, -30); builder_pad(r + 160, 0)
+	k2 := builder_s(); builder_segment(25, 0, 12, 18); builder_lip(34); builder_segment(120, 0, 28, 20); builder_pad(k2 + 12, 0)
+	e := builder_s(); builder_segment(200, 120, 22, 20)
+	for i in 0 ..< 4 {
+		builder_pad(e + 30 + f32(i) * 42, 6)
+	}
+	builder_rock(e + 100, -3, 1.2)
+	builder_segment(80, 0, 30, 18)
+	k3 := builder_s(); builder_segment(25, 0, 14, 18); builder_lip(35); builder_segment(140, 0, 24, 20); builder_pad(k3 + 12, 0)
+	f := builder_s(); builder_segment(220, 0, 26, 16)
+	for i in 0 ..< 7 {
+		builder_tree_obstacle(f + 25 + f32(i) * 28, f32(3.0) if (i % 2) != 0 else f32(-3.0))
+	}
+	g := builder_s(); builder_segment(120, -45, 24, 18); builder_pad(g + 60, -5)
+	builder_segment(40, 0, 22, 18)
+	track_state.finish_s = builder_s(); builder_segment(60, 0, 12, 20); builder_segment(300, 0, 3, 24)
+	builder_finish(303)
+}
+
+track_4 :: proc() {
+	builder_begin("4 - CANYON", 10, 22); builder_style(.Canyon, false)
+	builder_segment(40, 0, 10, 22); track_state.start_s = 15
+	a := builder_s(); builder_segment(180, 0, 17, 20); builder_pad(a + 100, 0)
+	c1 := builder_s(); builder_segment(170, 45, 17, 20); builder_pad(c1 + 60, 6); builder_pad(c1 + 115, 6); builder_rock(c1 + 90, -5, 1.1)
+	builder_respawn(42)
+	g1 := builder_s(); builder_segment(70, 0, 16, 20); builder_pad(g1 + 35, 0)
+	builder_segment(25, 0, 4, 20); builder_lip(14); builder_gap(26, 18, 14); builder_segment(150, 0, 18, 20)
+	c2 := builder_s(); builder_segment(160, -50, 18, 18); builder_pad(c2 + 55, -5); builder_pad(c2 + 105, -5); builder_rock(c2 + 80, 4, 1.0)
+	builder_respawn(48)
+	g2 := builder_s(); builder_segment(90, 0, 20, 18); builder_pad(g2 + 30, -3); builder_pad(g2 + 60, 3)
+	builder_segment(30, 0, -8, 18); builder_lip(-8); builder_gap(22, -2, 16); builder_segment(140, 0, 20, 18)
+	builder_rollers(220, 18, 7, 70, 25)
+	builder_respawn(45)
+	g3 := builder_s(); builder_segment(70, 0, 16, 18); builder_pad(g3 + 40, 0)
+	builder_segment(20, 0, 5, 18); builder_lip(14); builder_gap(22, 18, 10); builder_segment(45, 0, 10, 16)
+	builder_lip(16); builder_gap(24, 22, 16); builder_segment(160, 0, 20, 18)
+	c3 := builder_s(); builder_segment(180, 60, 18, 18); builder_pad(c3 + 70, 6); builder_pad(c3 + 130, 6); builder_rock(c3 + 100, -4, 1.1)
+	builder_segment(60, 0, 20, 18)
+	track_state.finish_s = builder_s(); builder_segment(60, 0, 12, 20); builder_segment(300, 0, 3, 24)
+	builder_finish(404)
+}
+
+track_5 :: proc() {
+	builder_begin("5 - ARCHIPEL", 10, 18); builder_style(.Sky, true)
+	builder_segment(50, 0, 10, 18); track_state.start_s = 15
+	a := builder_s(); builder_segment(160, 0, 15, 18); builder_pad(a + 90, 0)
+	builder_segment(25, 0, 4, 18); builder_lip(16); builder_gap(22, 24, 15)
+	builder_respawn(40)
+	i2 := builder_s(); builder_segment(170, 35, 15, 18); builder_pad(i2 + 70, 4); builder_pad(i2 + 120, 4)
+	builder_segment(25, 0, 3, 16); builder_lip(15); builder_gap(24, 24, 15)
+	builder_respawn(42)
+	i3 := builder_s(); builder_segment(110, 0, 16, 14); builder_rock(i3 + 60, -3, 1.0)
+	builder_segment(60, 0, 17, 10)
+	r3 := builder_s(); builder_segment(50, 0, 12, 14); builder_pad(r3 + 10, 0); builder_pad(r3 + 35, 0)
+	builder_segment(28, 0, -7, 14); builder_lip(-7); builder_gap(18, -2, 14)
+	builder_respawn(46)
+	i4 := builder_s(); builder_segment(180, -60, 15, 18); builder_pad(i4 + 60, -4); builder_pad(i4 + 120, -4)
+	builder_segment(130, 55, 14, 16); builder_rock(builder_s() - 60, 3, 1.0)
+	builder_segment(30, 0, 3, 16); builder_lip(20); builder_gap(30, 28, 18)
+	builder_respawn(44)
+	i5 := builder_s(); builder_segment(120, 0, 15, 18); builder_pad(i5 + 50, 0)
+	builder_rollers(180, 14, 5, 60, 0)
+	builder_segment(25, 0, 4, 18); builder_lip(16); builder_gap(22, 26, 14)
+	builder_respawn(44)
+	builder_segment(140, 0, 14, 20)
+	track_state.finish_s = builder_s(); builder_segment(60, 0, 8, 20); builder_segment(200, 0, 3, 20)
+	builder_finish(505)
+}
+
+track_6 :: proc() {
+	builder_begin("6 - NEON", 14, 20); builder_style(.Neon, true)
+	builder_segment(40, 0, 14, 20); track_state.start_s = 15
+	a := builder_s(); builder_segment(200, 0, 22, 20); builder_pad(a + 80, 0); builder_pad(a + 150, 0)
+	builder_segment(20, 0, 8, 20); builder_lip(24); builder_gap(30, 30, 22)
+	builder_respawn(55)
+	b := builder_s(); builder_segment(150, 0, 22, 18); builder_pad(b + 70, 0)
+	builder_segment(150, 70, 20, 16); builder_rock(builder_s() - 70, -3, 1.0)
+	builder_respawn(55)
+	builder_segment(60, 0, 20, 14)
+	for _ in 0 ..< 4 {
+		builder_gap(14, 28, 20)
+		builder_segment(36, 0, 20, 14)
+	}
+	builder_respawn(55)
+	c := builder_s(); builder_segment(80, 0, 18, 18); builder_pad(c + 25, 0); builder_pad(c + 55, 0)
+	builder_segment(30, 0, -10, 18); builder_lip(-10); builder_gap(28, -4, 18)
+	builder_respawn(58)
+	d := builder_s(); builder_segment(200, -45, 22, 18); builder_pad(d + 90, -4); builder_rock(d + 140, 3, 1.1)
+	builder_segment(120, 0, 22, 10)
+	builder_segment(20, 0, 8, 12); builder_lip(26); builder_gap(32, 36, 22)
+	builder_respawn(58)
+	builder_segment(160, 0, 18, 20)
+	track_state.finish_s = builder_s(); builder_segment(60, 0, 10, 20); builder_segment(200, 0, 3, 20)
+	builder_finish(606)
+}
+
+track_training :: proc() {
+	builder_begin("ENTRAINEMENT", 8, 36)
+	builder_segment(60, 0, 8, 36); track_state.start_s = 15
+	builder_segment(80, 0, 8, 36); builder_segment(25, 0, -2, 36); builder_lip(20); builder_segment(100, 0, 20, 36); builder_segment(60, 0, 8, 36)
+	builder_segment(80, 0, 8, 36)
+	builder_segment(30, 0, -6, 36); builder_lip(24); builder_segment(140, 0, 24, 36); builder_segment(80, 0, 8, 36); builder_segment(80, 0, 8, 36)
+	builder_segment(20, 0, 8, 36); builder_rollers(280, 8, 7, 70, 0); builder_segment(60, 0, 8, 36)
+	c := builder_s(); builder_segment(60, 0, 8, 36); builder_pad(c + 30, 0)
+	builder_segment(35, 0, -12, 36); builder_lip(26); builder_segment(170, 0, 26, 36); builder_segment(100, 0, 8, 36); builder_segment(80, 0, 8, 36)
+	d := builder_s(); builder_segment(60, 0, 8, 36); builder_pad(d + 20, 0); builder_pad(d + 40, 0); builder_pad(d + 20, -8); builder_pad(d + 20, 8)
+	builder_segment(40, 0, -10, 36); builder_lip(28); builder_segment(320, 0, 28, 36); builder_segment(120, 0, 8, 36)
+	builder_segment(60, 0, 8, 36)
+	track_state.finish_s = builder_s(); builder_segment(150, 0, 6, 36)
+	track_state.cage = true
+	builder_finish(404)
+}
+
+build_official_track :: proc(index: int) {
+	switch index {
+	case 0: track_1()
+	case 1: track_2()
+	case 2: track_3()
+	case 3: track_4()
+	case 4: track_5()
+	case 5: track_6()
+	case:   track_1()
+	}
+}

@@ -1,0 +1,231 @@
+#module game
+
+// Background auto-updater for published builds (gated by VITESSE_UPDATER and VITESSE_BUILD).
+
+#import "base:target"
+#import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "std:temporal"
+#import "std:text/strconv"
+#import "std:threads"
+rl :: #import "../raylib"
+
+VITESSE_UPDATER :: #config(VITESSE_UPDATER, false)
+VITESSE_BUILD   :: #config(VITESSE_BUILD, 0)
+UPDATER_REPO    :: "ne1i/vitesse"
+
+updater_state_atomic: Atomic(i32)
+updater_latest_atomic: Atomic(i32)
+updater_restart_requested: bool
+
+updater_exe_path: [1024]u8
+updater_exe_len: int
+updater_new_path: [1100]u8
+updater_new_len: int
+cli_args_saved: []string
+
+updater_get_state :: proc "contextless" () -> Updater_State {
+	return Updater_State(updater_state_atomic.load(.Acquire))
+}
+
+updater_set_state :: proc "contextless" (s: Updater_State) {
+	updater_state_atomic.store(i32(s), .Release)
+}
+
+#if VITESSE_UPDATER {
+	#if target.OS == .Windows {
+		UPDATER_ASSET :: "vitesse-windows.exe"
+	} else {
+		UPDATER_ASSET :: "vitesse-linux-x86_64"
+	}
+
+	updater_resolve_exe :: proc() -> bool {
+		alloc := os.heap_allocator()
+		#if target.OS != .Windows {
+			env_exe, has_env := os.lookup_env("VITESSE_EXE", alloc)
+			defer if len(env_exe) > 0 do memory.free(env_exe, alloc)
+			if has_env && len(env_exe) > 0 {
+				updater_exe_len = copy_into_buffer(updater_exe_path[:], env_exe)
+				return true
+			}
+		}
+		exe, err := os.executable_path(alloc)
+		if err != .None || len(exe) == 0 do return false
+		defer memory.free(exe, alloc)
+		updater_exe_len = copy_into_buffer(updater_exe_path[:], exe)
+		return updater_exe_len > 0
+	}
+
+	updater_download :: proc(url: string, dest: string) -> bool {
+		_ = os.remove(dest)
+		#if target.OS == .Windows {
+			cmd := [7]string{"curl.exe", "-fsSL", "--max-time", "120", "-o", dest, url}
+		} else {
+			cmd := [7]string{"curl", "-fsSL", "--max-time", "120", "-o", dest, url}
+		}
+		alloc := os.heap_allocator()
+		out, err := os.process_run(os.Process_Desc{
+			command = cmd[:],
+			stdin   = os.null_file,
+		}, alloc)
+		if err != .None do return false
+		os.process_output_destroy(out, alloc)
+		return out.exit_code == 0
+	}
+
+	updater_check_job :: proc() {
+		exe := transmute(string)(updater_exe_path[:updater_exe_len])
+		tmp_buf: [1100]u8
+		tmp, _ := format.to_buffer(tmp_buf[:], "{}.latest.json", exe)
+		now_sec, _ := temporal.instant_to_unix_seconds(temporal.instant_now())
+		url_buf: [256]u8
+		url, _ := format.to_buffer(url_buf[:], "https://api.github.com/repos/{}/releases/latest?t={}", UPDATER_REPO, now_sec)
+		latest: i32 = -1
+		if updater_download(url, tmp) {
+			alloc := os.heap_allocator()
+			raw, err := os.read_entire_file(tmp, alloc)
+			if err == .None {
+				defer memory.free(raw, alloc)
+				txt := transmute(string)raw
+				p := strings.index(txt, "\"tag_name\"")
+				if p >= 0 {
+					after := txt[p:]
+					b := strings.index(after, "build-")
+					if b >= 0 {
+						num_str := after[b + 6:]
+						end := 0
+						for end < len(num_str) && num_str[end] >= '0' && num_str[end] <= '9' do end += 1
+						parsed, ok := strconv.parse_int(num_str[:end])
+						if ok do latest = i32(parsed)
+					}
+				}
+			}
+		}
+		_ = os.remove(tmp)
+		if latest > i32(VITESSE_BUILD) {
+			updater_latest_atomic.store(latest, .Release)
+			updater_set_state(.Available)
+		} else {
+			updater_set_state(.Up_To_Date if latest >= 0 else .Failed)
+		}
+	}
+
+	updater_download_job :: proc() {
+		exe := transmute(string)(updater_exe_path[:updater_exe_len])
+		latest := updater_latest_atomic.load(.Acquire)
+		url_buf: [256]u8
+		url, _ := format.to_buffer(url_buf[:], "https://github.com/{}/releases/download/build-{}/{}", UPDATER_REPO, latest, UPDATER_ASSET)
+		new_path, _ := format.to_buffer(updater_new_path[:], "{}.new", exe)
+		updater_new_len = len(new_path)
+		ok := updater_download(url, new_path)
+		if ok {
+			alloc := os.heap_allocator()
+			data, err := os.read_entire_file(new_path, alloc)
+			if err != .None {
+				ok = false
+			} else {
+				defer memory.free(data, alloc)
+				#if target.OS == .Windows {
+					ok = len(data) > 500000 && data[0] == 'M' && data[1] == 'Z'
+				} else {
+					ok = len(data) > 500000 && data[0] == 0x7f && data[1] == 'E' && data[2] == 'L' && data[3] == 'F'
+				}
+			}
+		}
+		if !ok do _ = os.remove(new_path)
+		updater_set_state(.Ready if ok else .Failed)
+	}
+
+	updater_apply :: proc() -> bool {
+		exe := transmute(string)(updater_exe_path[:updater_exe_len])
+		new_path := transmute(string)(updater_new_path[:updater_new_len])
+		#if target.OS == .Windows {
+			old_buf: [1100]u8
+			old_path, _ := format.to_buffer(old_buf[:], "{}.old", exe)
+			_ = os.remove(old_path)
+			if os.rename(exe, old_path) != .None do return false
+			if os.rename(new_path, exe) != .None {
+				_ = os.rename(old_path, exe)
+				return false
+			}
+		} else {
+			_ = os.chmod(new_path, os.Permissions_Default_Directory)
+			if os.rename(new_path, exe) != .None do return false
+		}
+		return true
+	}
+
+	updater_start :: proc() {
+		if !updater_resolve_exe() do return
+		#if target.OS == .Windows {
+			old_buf: [1100]u8
+			old_path, _ := format.to_buffer(old_buf[:], "{}.old", transmute(string)(updater_exe_path[:updater_exe_len]))
+			_ = os.remove(old_path)
+		}
+		updater_set_state(.Checking)
+		threads.run(updater_check_job)
+	}
+
+	updater_restart_now :: proc() {
+		alloc := os.heap_allocator()
+		exe := transmute(string)(updater_exe_path[:updater_exe_len])
+		program := exe
+		#if target.OS != .Windows {
+			launcher, has_l := os.lookup_env("VITESSE_LAUNCHER", alloc)
+			defer if len(launcher) > 0 do memory.free(launcher, alloc)
+			if has_l && len(launcher) > 0 do program = launcher
+		}
+		cmd := [1]string{program}
+		proc_handle, err := os.process_start(os.Process_Desc{command = cmd[:]})
+		if err == .None do _ = os.process_close(&proc_handle)
+	}
+} else {
+	updater_start :: proc() {}
+	updater_restart_now :: proc() {}
+	updater_apply :: proc() -> bool { return false }
+	updater_download_job :: proc() {}
+}
+
+update_updater :: proc() {
+	st := updater_get_state()
+	if st == .Available && rl.IsKeyPressed(rl.KEY_U) {
+		updater_set_state(.Downloading)
+		#if VITESSE_UPDATER {
+			threads.run(updater_download_job)
+		}
+	}
+	if updater_get_state() == .Ready {
+		if updater_apply() {
+			updater_restart_requested = true
+		} else {
+			updater_set_state(.Failed)
+			set_status("Mise a jour impossible (dossier du jeu en lecture seule ?)")
+		}
+	}
+}
+
+draw_updater :: proc() {
+	w := rl.GetScreenWidth()
+	hh := rl.GetScreenHeight()
+	ver := frame_format("build {}", VITESSE_BUILD) if VITESSE_BUILD != 0 else "version de dev"
+	draw_text_f(ver, w - measure_text_f(ver, 16) - 12, hh - 24, 16, rl.Color{220, 230, 255, 200})
+
+	st := updater_get_state()
+	latest := updater_latest_atomic.load(.Acquire)
+	msg := ""
+	if st == .Available {
+		msg = frame_format("Mise a jour disponible : build {}  -  appuie sur U pour mettre a jour", latest)
+	} else if st == .Downloading {
+		msg = frame_format("Telechargement du build {}...", latest)
+	} else if st == .Ready {
+		msg = "Redemarrage..."
+	}
+	if len(msg) == 0 do return
+	c := rl.Color{255, 220, 80, 255}
+	bw := measure_text_f(msg, 22) + 30
+	rl.DrawRectangle(w / 2 - bw / 2, 126, bw, 36, rl.Color{20, 80, 30, 230})
+	rl.DrawRectangleLines(w / 2 - bw / 2, 126, bw, 36, c)
+	draw_text_center(msg, w / 2, 133, 22, c)
+}

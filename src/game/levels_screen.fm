@@ -1,0 +1,686 @@
+#module game
+
+// "Mes niveaux" screen: list, play, edit, create, delete, clipboard share, and drag-and-drop import.
+
+#import "std:format"
+#import "std:math"
+#import "std:memory"
+#import "std:os"
+#import "std:path"
+#import "std:sort"
+#import "std:strings"
+#import "std:temporal"
+rl :: #import "../raylib"
+
+Level_Item :: struct {
+	path_buf: [1024]u8,
+	path_len: int,
+	name_buf: [LEVEL_NAME_MAX]u8,
+	name_len: int,
+	ok:       bool,
+	err_buf:  [120]u8,
+	err_len:  int,
+	theme:    Theme_Kind,
+	npc:      int,
+	length_m: f32,
+	best:     f32,
+	hash:     u32,
+	mtime:    i64,
+}
+
+Level_Action :: enum i32 {
+	Play   = 0,
+	Edit   = 1,
+	New    = 2,
+	Del    = 3,
+	Copy   = 4,
+	Paste  = 5,
+	Folder = 6,
+	Back   = 7,
+}
+
+LEVEL_ACTION_COUNT :: 8
+
+Level_Action_Desc :: struct {
+	keys: string,
+	what: string,
+}
+
+LEVEL_ACTIONS :: [Level_Action]Level_Action_Desc{
+	.Play   = {"Entrée", "jouer"},
+	.Edit   = {"E", "éditer"},
+	.New    = {"N", "nouveau niveau"},
+	.Del    = {"Suppr", "supprimer"},
+	.Copy   = {"C", "copier (partager)"},
+	.Paste  = {"Ctrl + V", "coller un niveau"},
+	.Folder = {"O", "ouvrir le dossier"},
+	.Back   = {"Échap", "menu"},
+}
+
+LEVEL_THEME_DISPLAY :: [Theme_Kind]string{
+	.Snow   = "Neige",
+	.Canyon = "Canyon",
+	.Sky    = "Ciel",
+	.Neon   = "Néon",
+}
+
+lv_items: []Level_Item
+lv_count: int
+lv_sel: int
+lv_first: int
+lv_time: f32
+lv_preview_t: f32
+lv_click_t: f32 = -10.0
+lv_click_idx: int = -1
+lv_preview_path: [1024]u8
+lv_preview_path_len: int
+lv_confirm_del: int = -1
+lv_mouse_prev: rl.Vector2 = {-1, -1}
+lv_action_rects: [Level_Action]rl.Rectangle
+lv_yes_rect: rl.Rectangle
+lv_no_rect: rl.Rectangle
+lv_tmp: ^Level
+lv_imp: ^Level
+lv_text_scratch: []u8
+
+ensure_levels_buffers :: proc() {
+	if len(lv_items) > 0 do return
+	alloc := os.heap_allocator()
+	items, i_err := memory.make_slice(Level_Item, MAX_LEVEL_ITEMS, alloc)
+	assert(i_err == .None)
+	lv_items = items
+	t_ptr, t_err := memory.new(Level, alloc)
+	assert(t_err == .None)
+	lv_tmp = t_ptr
+	imp_ptr, imp_err := memory.new(Level, alloc)
+	assert(imp_err == .None)
+	lv_imp = imp_ptr
+	txt, txt_err := memory.allocate_bytes(LEVEL_TEXT_MAX, 1, alloc)
+	assert(txt_err == .None)
+	lv_text_scratch = txt
+}
+
+lv_item_path :: proc "contextless" (it: ^Level_Item) -> string {
+	return transmute(string)(it.path_buf[:it.path_len])
+}
+
+lv_item_name :: proc "contextless" (it: ^Level_Item) -> string {
+	return transmute(string)(it.name_buf[:it.name_len])
+}
+
+lv_item_err :: proc "contextless" (it: ^Level_Item) -> string {
+	return transmute(string)(it.err_buf[:it.err_len])
+}
+
+lv_length_str :: proc(meters: f32) -> string {
+	if meters >= 1000.0 do return frame_format("{:.1} km", meters / 1000.0)
+	return frame_format("{} m", int(meters / 10.0) * 10)
+}
+
+lv_item_less :: proc(left: Level_Item, right: Level_Item) -> bool {
+	if left.mtime != right.mtime do return left.mtime > right.mtime
+	lp := transmute(string)(left.path_buf[:left.path_len])
+	rp := transmute(string)(right.path_buf[:right.path_len])
+	return lp < rp
+}
+
+levels_refresh :: proc() {
+	ensure_levels_buffers()
+	keep_buf: [1024]u8
+	keep_len := 0
+	if lv_count > 0 && lv_sel < lv_count {
+		keep_len = copy_into_buffer(keep_buf[:], lv_item_path(&lv_items[lv_sel]))
+	}
+	keep := transmute(string)(keep_buf[:keep_len])
+
+	alloc := os.heap_allocator()
+	lv_count = 0
+	entries, err := os.read_directory(level_dir(), alloc)
+	if err == .None {
+		for entry in entries {
+			if lv_count >= MAX_LEVEL_ITEMS do break
+			if entry.is_dir || !strings.has_suffix(entry.name, ".vniv") do continue
+			it := &lv_items[lv_count]
+			lv_count += 1
+			it^ = Level_Item{best = -1.0}
+			it.path_len = copy_into_buffer(it.path_buf[:], entry.fullpath)
+			sec, _ := temporal.instant_to_unix_seconds(entry.modification_time)
+			it.mtime = sec
+			ok, err_msg := level_load(lv_tmp, entry.fullpath, it.err_buf[:])
+			it.ok = ok
+			it.err_len = len(err_msg)
+			stem := path.stem(entry.name)
+			if ok {
+				nm := level_name_string(lv_tmp)
+				it.name_len = copy_into_buffer(it.name_buf[:], nm if len(nm) > 0 else stem)
+				it.theme = lv_tmp.theme
+				it.npc = lv_tmp.piece_count
+				it.length_m = level_finish_s(lv_tmp)
+				it.hash = level_hash(lv_tmp)
+				it.best = level_best_time(it.hash)
+			} else {
+				it.name_len = copy_into_buffer(it.name_buf[:], stem)
+				if it.err_len == 0 do it.err_len = copy_into_buffer(it.err_buf[:], "fichier illisible")
+				it.best = -1.0
+			}
+		}
+		os.file_info_slice_destroy(entries, alloc)
+	}
+	sort.sort_slice(lv_items[:lv_count], lv_item_less)
+	lv_sel = 0
+	for i in 0 ..< lv_count {
+		if len(keep) > 0 && lv_item_path(&lv_items[i]) == keep {
+			lv_sel = i
+			break
+		}
+	}
+}
+
+levels_select_path :: proc(file_path: string) {
+	for i in 0 ..< lv_count {
+		if lv_item_path(&lv_items[i]) == file_path {
+			lv_sel = i
+			return
+		}
+	}
+}
+
+levels_import_text :: proc(text: string, src_file: string, dest_buf: []u8) -> (dest: string, ok: bool) {
+	ensure_levels_buffers()
+	err_buf: [200]u8
+	what := frame_format("{} n'est pas un niveau VITESSE", path.base_name(src_file)) if len(src_file) > 0 else "Le presse-papiers ne contient pas de niveau VITESSE"
+	if len(text) == 0 {
+		if len(src_file) > 0 do set_status(frame_format("{} est vide", path.base_name(src_file)))
+		else do set_status("Le presse-papiers est vide : copie d'abord un niveau (touche C chez ton ami)")
+		return "", false
+	}
+	if strings.index(text, "VITESSE-NIVEAU") < 0 {
+		set_status(frame_format("{} (le texte doit commencer par VITESSE-NIVEAU)", what))
+		return "", false
+	}
+	if len(text) >= LEVEL_TEXT_MAX {
+		set_status("Niveau trop gros")
+		return "", false
+	}
+	parse_ok, parse_err := level_parse(lv_imp, text, err_buf[:])
+	if !parse_ok {
+		set_status(frame_format("Niveau invalide : {}", parse_err if len(parse_err) > 0 else "format inconnu"))
+		return "", false
+	}
+	levels_refresh()
+	h := level_hash(lv_imp)
+	imp_name := level_name_string(lv_imp)
+	for i in 0 ..< lv_count {
+		nm := lv_item_name(&lv_items[i])
+		want_name := imp_name if len(imp_name) > 0 else nm
+		if lv_items[i].ok && lv_items[i].hash == h && nm == want_name {
+			lv_sel = i
+			n := copy_into_buffer(dest_buf, lv_item_path(&lv_items[i]))
+			set_status(frame_format("Ce niveau est déjà dans ta liste : {}", nm))
+			return transmute(string)(dest_buf[:n]), true
+		}
+	}
+	base_buf: [64]u8
+	base := safe_file_name(imp_name, base_buf[:])
+	out_path, _ := format.to_buffer(dest_buf, "{}/{}.vniv", level_dir(), base)
+	if os.exists(out_path) {
+		for k in 2 ..< 1000 {
+			out_path, _ = format.to_buffer(dest_buf, "{}/{}_{}.vniv", level_dir(), base, k)
+			if !os.exists(out_path) do break
+		}
+	}
+	if os.exists(out_path) {
+		set_status("Impossible de trouver un nom de fichier libre")
+		return "", false
+	}
+	saved := level_save(lv_imp, out_path)
+	if !saved {
+		saved = os.write_entire_file(out_path, transmute([]u8)text) == .None
+	}
+	if !saved {
+		set_status(frame_format("Échec de l'enregistrement dans {}", level_dir()))
+		return "", false
+	}
+	levels_refresh()
+	levels_select_path(out_path)
+	label := imp_name if len(imp_name) > 0 else path.base_name(out_path)
+	if len(parse_err) > 0 do set_status(frame_format("Niveau importé : {}  ({})", label, parse_err))
+	else do set_status(frame_format("Niveau importé : {}", label))
+	return out_path, true
+}
+
+levels_import_file :: proc(file_path: string, dest_buf: []u8) -> (dest: string, ok: bool) {
+	ensure_levels_buffers()
+	if path_in_dir(file_path, level_dir()) {
+		levels_refresh()
+		levels_select_path(file_path)
+		n := copy_into_buffer(dest_buf, file_path)
+		return transmute(string)(dest_buf[:n]), true
+	}
+	alloc := os.heap_allocator()
+	data, err := os.read_entire_file(file_path, alloc)
+	if err != .None {
+		set_status(frame_format("Impossible de lire {}", path.base_name(file_path)))
+		return "", false
+	}
+	defer memory.free(data, alloc)
+	if len(data) >= LEVEL_TEXT_MAX {
+		set_status(frame_format("{} : fichier trop gros pour un niveau", path.base_name(file_path)))
+		return "", false
+	}
+	return levels_import_text(transmute(string)data, file_path, dest_buf)
+}
+
+levels_open :: proc() {
+	ensure_levels_buffers()
+	if current_track < MENU_TRACK_COUNT do menu_track = current_track
+	screen_state = .Levels
+	lv_time = 0.0
+	lv_confirm_del = -1
+	lv_preview_t = 0.0
+	levels_refresh()
+	cur_path := current_level_path_string()
+	if len(cur_path) > 0 do levels_select_path(cur_path)
+	lv_preview_path_len = copy_into_buffer(lv_preview_path[:], cur_path if current_track == CUSTOM_TRACK else "")
+	lv_mouse_prev = rl.GetMousePosition()
+}
+
+levels_play :: proc(i: int) {
+	it := &lv_items[i]
+	err_buf: [200]u8
+	ok, err_msg := level_load(current_level, lv_item_path(it), err_buf[:])
+	if !it.ok || !ok {
+		set_status(frame_format("Niveau illisible : {}", err_msg if len(err_msg) > 0 else lv_item_err(it)))
+		return
+	}
+	set_current_level_path(lv_item_path(it))
+	editor_testing = false
+	current_track = CUSTOM_TRACK
+	loaded_track = -1
+	reset_run(true)
+}
+
+levels_edit :: proc(i: int) {
+	it := &lv_items[i]
+	err_buf: [200]u8
+	ok, err_msg := level_load(current_level, lv_item_path(it), err_buf[:])
+	if !it.ok || !ok {
+		set_status(frame_format("Niveau illisible : {}", err_msg if len(err_msg) > 0 else lv_item_err(it)))
+		return
+	}
+	set_current_level_path(lv_item_path(it))
+	editor_testing = false
+	editor_open()
+}
+
+levels_new :: proc() {
+	level_new(current_level)
+	set_current_level_path("")
+	editor_testing = false
+	editor_open()
+}
+
+levels_copy :: proc(i: int) {
+	it := &lv_items[i]
+	err_buf: [200]u8
+	n := -1
+	if it.ok {
+		ok, _ := level_load(lv_tmp, lv_item_path(it), err_buf[:])
+		if ok do n = level_serialize(lv_tmp, lv_text_scratch)
+	}
+	if n <= 0 {
+		alloc := os.heap_allocator()
+		raw, r_err := os.read_entire_file(lv_item_path(it), alloc)
+		if r_err == .None {
+			defer memory.free(raw, alloc)
+			if len(raw) < LEVEL_TEXT_MAX {
+				_ = memory.bytes_copy(lv_text_scratch[:len(raw)], raw)
+				n = len(raw)
+			}
+		}
+	}
+	if n <= 0 {
+		set_status("Impossible de copier ce niveau")
+		return
+	}
+	rl.SetClipboardText(to_cstring(transmute(string)(lv_text_scratch[:n])))
+	set_status(frame_format("« {} » copié dans le presse-papiers : colle-le dans un message pour le partager", lv_item_name(it)))
+}
+
+levels_paste :: proc() {
+	cb := rl.GetClipboardText()
+	text := from_cstring(cb)
+	dest_buf: [1100]u8
+	if len(text) >= LEVEL_TEXT_MAX {
+		set_status("Le presse-papiers contient un texte trop long pour être un niveau")
+	} else {
+		_, _ = levels_import_text(text, "", dest_buf[:])
+	}
+}
+
+levels_delete :: proc(i: int) {
+	name_buf: [LEVEL_NAME_MAX]u8
+	name_len := copy_into_buffer(name_buf[:], lv_item_name(&lv_items[i]))
+	p := lv_item_path(&lv_items[i])
+	if os.remove(p) != .None {
+		set_status("Échec de la suppression")
+		return
+	}
+	if current_level_path_string() == p do set_current_level_path("")
+	levels_refresh()
+	if i < lv_count do lv_sel = i
+	else do lv_sel = lv_count - 1 if lv_count > 0 else 0
+	set_status(frame_format("Niveau supprimé : {}", transmute(string)(name_buf[:name_len])))
+}
+
+Levels_Layout :: struct {
+	x:     i32,
+	w:     i32,
+	top:   i32,
+	row_h: i32,
+	rows:  int,
+	key_h: i32,
+	key_y0: i32,
+	key_y1: i32,
+	help_0: i32,
+}
+
+levels_get_layout :: proc() -> Levels_Layout {
+	w := rl.GetScreenWidth()
+	hh := rl.GetScreenHeight()
+	l: Levels_Layout
+	l.w = w - 80 if w - 80 < 1040 else 1040
+	l.x = w / 2 - l.w / 2
+	l.top = 150
+	l.row_h = 38
+	l.key_h = 30
+	l.help_0 = hh - 70
+	l.key_y1 = l.help_0 - 48
+	l.key_y0 = l.key_y1 - 44
+	l.rows = int((l.key_y0 - 50 - l.top) / l.row_h)
+	if l.rows < 3 do l.rows = 3
+	return l
+}
+
+levels_clamp_scroll :: proc(l: ^Levels_Layout) {
+	if lv_sel < lv_first do lv_first = lv_sel
+	if lv_sel >= lv_first + l.rows do lv_first = lv_sel - l.rows + 1
+	if lv_first > lv_count - l.rows do lv_first = lv_count - l.rows
+	if lv_first < 0 do lv_first = 0
+}
+
+levels_do_action :: proc(act: Level_Action) {
+	has := lv_count > 0 && lv_sel < lv_count
+	switch act {
+	case .Play:   if has do levels_play(lv_sel)
+	case .Edit:   if has do levels_edit(lv_sel)
+	case .New:    levels_new()
+	case .Del:    if has do lv_confirm_del = lv_sel
+	case .Copy:   if has do levels_copy(lv_sel)
+	case .Paste:  levels_paste()
+	case .Folder: open_folder(level_dir()); set_status(frame_format("Dossier des niveaux : {}", level_dir()))
+	case .Back:   screen_state = .Menu; current_track = menu_track; menu_time = 0.0; menu_s = 0.0
+	}
+}
+
+levels_update :: proc(dt: f32) {
+	lv_time += dt
+	l := levels_get_layout()
+	m := rl.GetMousePosition()
+	click := rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT)
+	ctrl := rl.IsKeyDown(rl.KEY_LEFT_CONTROL) || rl.IsKeyDown(rl.KEY_RIGHT_CONTROL)
+
+	if lv_confirm_del >= 0 {
+		if lv_confirm_del >= lv_count { lv_confirm_del = -1; return }
+		if rl.IsKeyPressed(rl.KEY_ENTER) || rl.IsKeyPressed(rl.KEY_KP_ENTER) || rl.IsKeyPressed(rl.KEY_Y) || (click && rl.CheckCollisionPointRec(m, lv_yes_rect)) {
+			idx := lv_confirm_del
+			lv_confirm_del = -1
+			levels_delete(idx)
+		} else if rl.IsKeyPressed(rl.KEY_ESCAPE) || rl.IsKeyPressed(rl.KEY_N) || rl.IsKeyPressed(rl.KEY_BACKSPACE) || (click && rl.CheckCollisionPointRec(m, lv_no_rect)) {
+			lv_confirm_del = -1
+			lv_time = 0.1
+		}
+		return
+	}
+	if rl.IsKeyPressed(rl.KEY_ESCAPE) && lv_time > 0.25 {
+		levels_do_action(.Back)
+		return
+	}
+
+	prev_sel := lv_sel
+	if lv_count > 0 {
+		if key_nav(rl.KEY_UP, rl.KEY_W, rl.KEY_Z) do lv_sel = (lv_sel + lv_count - 1) % lv_count
+		if key_nav(rl.KEY_DOWN, rl.KEY_S, 0) do lv_sel = (lv_sel + 1) % lv_count
+		if rl.IsKeyPressed(rl.KEY_PAGE_UP) do lv_sel = lv_sel - l.rows if lv_sel - l.rows >= 0 else 0
+		if rl.IsKeyPressed(rl.KEY_PAGE_DOWN) do lv_sel = lv_sel + l.rows if lv_sel + l.rows < lv_count else lv_count - 1
+		if rl.IsKeyPressed(rl.KEY_HOME) do lv_sel = 0
+		if rl.IsKeyPressed(rl.KEY_END) do lv_sel = lv_count - 1
+		if lv_sel != prev_sel do levels_clamp_scroll(&l)
+		wh := rl.GetMouseWheelMove()
+		if wh != 0.0 {
+			lv_first -= int(math.ceiling(wh) if wh > 0.0 else math.floor(wh))
+			if lv_first > lv_count - l.rows do lv_first = lv_count - l.rows
+			if lv_first < 0 do lv_first = 0
+		}
+		moved := m.x != lv_mouse_prev.x || m.y != lv_mouse_prev.y
+		if m.x >= f32(l.x) && m.x < f32(l.x + l.w) && m.y >= f32(l.top) && m.y < f32(l.top + i32(l.rows) * l.row_h) {
+			i := lv_first + int((m.y - f32(l.top)) / f32(l.row_h))
+			if i < lv_count {
+				if moved || click do lv_sel = i
+				if click {
+					if lv_click_idx == i && lv_time - lv_click_t < 0.4 {
+						lv_click_idx = -1
+						levels_play(i)
+						return
+					}
+					lv_click_idx = i
+					lv_click_t = lv_time
+				}
+			}
+		}
+	}
+	lv_mouse_prev = m
+	if click {
+		for a in 0 ..< LEVEL_ACTION_COUNT {
+			act := Level_Action(a)
+			if rl.CheckCollisionPointRec(m, lv_action_rects[act]) {
+				levels_do_action(act)
+				return
+			}
+		}
+	}
+	if ctrl && rl.IsKeyPressed(rl.KEY_V) { levels_paste(); return }
+	if ctrl && rl.IsKeyPressed(rl.KEY_C) { levels_do_action(.Copy); return }
+	if ctrl do return
+	if rl.IsKeyPressed(rl.KEY_ENTER) || rl.IsKeyPressed(rl.KEY_KP_ENTER) || rl.IsKeyPressed(rl.KEY_SPACE) { levels_do_action(.Play); return }
+	if rl.IsKeyPressed(rl.KEY_E) { levels_do_action(.Edit); return }
+	if rl.IsKeyPressed(rl.KEY_N) { levels_do_action(.New); return }
+	if rl.IsKeyPressed(rl.KEY_DELETE) || rl.IsKeyPressed(rl.KEY_D) || rl.IsKeyPressed(rl.KEY_X) { levels_do_action(.Del); return }
+	if rl.IsKeyPressed(rl.KEY_C) { levels_do_action(.Copy); return }
+	if rl.IsKeyPressed(rl.KEY_O) { levels_do_action(.Folder); return }
+
+	if lv_sel != prev_sel do lv_preview_t = 0.0
+	lv_preview_t += dt
+	if lv_count > 0 && lv_sel < lv_count && lv_items[lv_sel].ok && lv_preview_t > 0.35 {
+		sel_path := lv_item_path(&lv_items[lv_sel])
+		prev_path := transmute(string)(lv_preview_path[:lv_preview_path_len])
+		if sel_path != prev_path {
+			lv_preview_path_len = copy_into_buffer(lv_preview_path[:], sel_path)
+			err_buf: [200]u8
+			ok, _ := level_load(current_level, sel_path, err_buf[:])
+			if ok {
+				set_current_level_path(sel_path)
+				editor_testing = false
+				current_track = CUSTOM_TRACK
+				load_track(CUSTOM_TRACK)
+				menu_s = 0.0
+			}
+		}
+	}
+}
+
+fit_font_size :: proc(text: string, size_in: i32, max_w: i32) -> i32 {
+	size := size_in
+	for size > 10 && measure_text_f(text, size) > max_w do size -= 1
+	return size
+}
+
+ellipsize_text :: proc(text: string, size: i32, max_w: i32) -> string {
+	if measure_text_f(text, size) <= max_w do return text
+	buf: [256]u8
+	n := copy_into_buffer(buf[:240], text)
+	for n > 0 {
+		n -= 1
+		for n > 0 && (buf[n] & 0xC0) == 0x80 do n -= 1
+		buf[n] = '.'
+		buf[n + 1] = '.'
+		cand := transmute(string)(buf[:n + 2])
+		if measure_text_f(cand, size) <= max_w {
+			return frame_format("{}", cand)
+		}
+	}
+	return ".."
+}
+
+levels_draw :: proc() {
+	w := rl.GetScreenWidth()
+	hh := rl.GetScreenHeight()
+	l := levels_get_layout()
+	rl.DrawRectangleGradientV(0, 0, w, hh, rl.Color{8, 16, 34, 185}, rl.Color{8, 16, 34, 120})
+	draw_text_center_shadow("MES NIVEAUX", w / 2, 24, 60, rl.WHITE)
+	sub := "Crée tes pistes, joue-les et partage-les"
+	draw_text_center_shadow(sub, w / 2, 92, fit_font_size(sub, 22, w - 40), rl.Color{210, 225, 255, 255})
+
+	col_hd := rl.Color{255, 200, 80, 255}
+	dim := rl.Color{175, 190, 215, 255}
+	c_name := l.x + 16
+	c_len := l.x + l.w * 52 / 100
+	c_theme := l.x + l.w * 66 / 100
+	c_best := l.x + l.w * 80 / 100
+	rl.DrawRectangleRounded(rl.Rectangle{f32(l.x - 8), f32(l.top - 34), f32(l.w + 16), f32(i32(l.rows) * l.row_h + 44)}, 0.03, 6, rl.Color{10, 14, 26, 175})
+	draw_text_f(frame_format("NIVEAU ({})", lv_count), c_name, l.top - 26, 18, col_hd)
+	draw_text_f("LONGUEUR", c_len, l.top - 26, 18, col_hd)
+	draw_text_f("THÈME", c_theme, l.top - 26, 18, col_hd)
+	draw_text_f("RECORD", c_best, l.top - 26, 18, col_hd)
+
+	if lv_count == 0 {
+		e1 := "Aucun niveau pour l'instant."
+		e2 := "N : créer ton premier niveau      Ctrl+V : coller un niveau partagé par un ami"
+		draw_text_center_shadow(e1, w / 2, l.top + 40, fit_font_size(e1, 28, l.w - 20), rl.WHITE)
+		draw_text_center_shadow(e2, w / 2, l.top + 84, fit_font_size(e2, 20, l.w - 20), dim)
+	}
+	for r in 0 ..< l.rows {
+		i := lv_first + r
+		if i >= lv_count do break
+		it := &lv_items[i]
+		ry := l.top + i32(r) * l.row_h
+		sel := i == lv_sel
+		if sel do rl.DrawRectangleRounded(rl.Rectangle{f32(l.x), f32(ry), f32(l.w), f32(l.row_h - 4)}, 0.2, 6, rl.Color{255, 122, 24, 235})
+		else if (r % 2) != 0 do rl.DrawRectangle(l.x, ry, l.w, l.row_h - 4, rl.Color{255, 255, 255, 10})
+		c := rl.WHITE if sel else rl.Color{235, 240, 250, 255}
+		c2 := rl.Color{255, 240, 225, 255} if sel else dim
+		ty := ry + (l.row_h - 4 - 22) / 2
+		if it.ok {
+			draw_text_f(ellipsize_text(lv_item_name(it), 22, c_len - c_name - 20), c_name, ty, 22, c)
+			draw_text_f(lv_length_str(it.length_m), c_len, ty + 2, 20, c2)
+			th_str := LEVEL_THEME_DISPLAY[it.theme] if (i32(it.theme) >= 0 && i32(it.theme) < THEME_COUNT) else "?"
+			draw_text_f(th_str, c_theme, ty + 2, 20, c2)
+			draw_text_f(format_time(it.best) if it.best > 0.0 else "-", c_best, ty + 2, 20, c if it.best > 0.0 else c2)
+		} else {
+			draw_text_f(ellipsize_text(lv_item_name(it), 22, c_len - c_name - 20), c_name, ty, 22, rl.Color{255, 140, 140, 255})
+			draw_text_f(ellipsize_text(frame_format("illisible : {}", lv_item_err(it)), 18, l.x + l.w - c_len - 10), c_len, ty + 3, 18, rl.Color{255, 160, 160, 255})
+		}
+	}
+	if lv_count > l.rows {
+		bh := i32(l.rows) * l.row_h
+		th := bh * i32(l.rows) / i32(lv_count)
+		if th < 20 do th = 20
+		tyy := l.top + (bh - th) * i32(lv_first) / i32(lv_count - l.rows)
+		rl.DrawRectangle(l.x + l.w + 2, l.top, 4, bh, rl.Color{255, 255, 255, 30})
+		rl.DrawRectangle(l.x + l.w + 2, tyy, 4, th, rl.Color{255, 255, 255, 140})
+	}
+
+	for row in 0 ..< 2 {
+		kh := l.key_h
+		fs: i32 = 20
+		tot: i32 = 0
+		for {
+			tot = 0
+			for a in row * 4 ..< row * 4 + 4 {
+				desc := LEVEL_ACTIONS[Level_Action(a)]
+				tot += draw_key_sequence(desc.keys, 0, 0, kh, false) + 10 + measure_text_f(desc.what, fs) + 34
+			}
+			tot -= 34
+			if tot <= w - 40 || kh <= 18 do break
+			kh -= 2
+			fs = kh * 2 / 3
+		}
+		nx := w / 2 - tot / 2
+		ny := l.key_y1 if row != 0 else l.key_y0
+		for a in row * 4 ..< row * 4 + 4 {
+			act := Level_Action(a)
+			desc := LEVEL_ACTIONS[act]
+			usable := lv_count > 0 || act == .New || act == .Paste || act == .Folder || act == .Back
+			x0 := nx
+			nx += draw_key_sequence(desc.keys, nx, ny, kh, true) + 10
+			tc := rl.Color{140, 150, 170, 255} if !usable else (rl.Color{255, 200, 80, 255} if (act == .Copy || act == .Paste) else rl.WHITE)
+			draw_text_f(desc.what, nx, ny + (kh - fs) / 2, fs, tc)
+			nx += measure_text_f(desc.what, fs)
+			lv_action_rects[act] = rl.Rectangle{f32(x0 - 4), f32(ny - 4), f32(nx - x0 + 8), f32(kh + 10)}
+			if rl.CheckCollisionPointRec(rl.GetMousePosition(), lv_action_rects[act]) && lv_confirm_del < 0 {
+				rl.DrawRectangleRoundedLinesEx(lv_action_rects[act], 0.3, 6, 2.0, rl.Color{255, 255, 255, 120})
+			}
+			nx += 34
+		}
+	}
+
+	h1 := "Partager : C copie le niveau en texte, colle-le dans un message. Ton ami le copie, puis Ctrl+V ici."
+	h2 := "Ou envoie le fichier .vniv (O ouvre le dossier) : il suffit de le glisser sur la fenêtre du jeu."
+	hs := fit_font_size(h1, 18, w - 40)
+	hs2 := fit_font_size(h2, 18, w - 40)
+	if hs2 < hs do hs = hs2
+	draw_text_center_shadow(h1, w / 2, l.help_0, hs, rl.Color{200, 220, 255, 255})
+	draw_text_center_shadow(h2, w / 2, l.help_0 + 22, hs, rl.Color{200, 220, 255, 255})
+	dir_txt := frame_format("Dossier : {}", level_dir())
+	draw_text_center_shadow(dir_txt, w / 2, hh - 22, fit_font_size(dir_txt, 14, w - 20), rl.Color{170, 185, 210, 255})
+
+	if lv_confirm_del >= 0 && lv_confirm_del < lv_count {
+		rl.DrawRectangle(0, 0, w, hh, rl.Color{0, 0, 0, 140})
+		bw := w - 80 if w - 80 < 640 else 640
+		bh: i32 = 200
+		bx := w / 2 - bw / 2
+		by := hh / 2 - bh / 2
+		rl.DrawRectangleRounded(rl.Rectangle{f32(bx), f32(by), f32(bw), f32(bh)}, 0.08, 6, rl.Color{16, 22, 40, 245})
+		rl.DrawRectangleRoundedLinesEx(rl.Rectangle{f32(bx), f32(by), f32(bw), f32(bh)}, 0.08, 6, 2.0, rl.Color{255, 122, 24, 255})
+		draw_text_center_shadow("Supprimer ce niveau ?", w / 2, by + 22, 30, rl.WHITE)
+		draw_text_center_shadow(ellipsize_text(lv_item_name(&lv_items[lv_confirm_del]), 24, bw - 40), w / 2, by + 64, 24, rl.Color{255, 200, 80, 255})
+		warn := "Le fichier sera effacé (son record aussi ne servira plus)."
+		draw_text_center_shadow(warn, w / 2, by + 96, fit_font_size(warn, 18, bw - 30), rl.Color{200, 210, 230, 255})
+		k1 := draw_key_sequence("Entrée", 0, 0, 32, false) + 10 + measure_text_f("supprimer", 22)
+		k2 := draw_key_sequence("Échap", 0, 0, 32, false) + 10 + measure_text_f("annuler", 22)
+		kx := w / 2 - (k1 + 40 + k2) / 2
+		ky := by + bh - 56
+		lv_yes_rect = rl.Rectangle{f32(kx - 6), f32(ky - 6), f32(k1 + 12), 46.0}
+		w1 := draw_key_sequence("Entrée", kx, ky, 32, true) + 10
+		draw_text_f("supprimer", kx + w1, ky + 5, 22, rl.Color{255, 120, 120, 255})
+		kx += k1 + 40
+		lv_no_rect = rl.Rectangle{f32(kx - 6), f32(ky - 6), f32(k2 + 12), 46.0}
+		w2 := draw_key_sequence("Échap", kx, ky, 32, true) + 10
+		draw_text_f("annuler", kx + w2, ky + 5, 22, rl.WHITE)
+	}
+	draw_status()
+}
+
+levels_handle_drop :: proc(file_path: string) {
+	dest_buf: [1100]u8
+	dest, ok := levels_import_file(file_path, dest_buf[:])
+	if !ok do return
+	busy := screen_state == .Count || screen_state == .Run || screen_state == .Finish || screen_state == .Editor || screen_state == .View
+	if !busy {
+		saved_msg: [600]u8
+		saved_len := copy_into_buffer(saved_msg[:], status_text())
+		levels_open()
+		levels_select_path(dest)
+		set_status(transmute(string)(saved_msg[:saved_len]))
+	}
+}

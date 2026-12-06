@@ -1,0 +1,550 @@
+#module game
+
+// Core constants, typed enums, bit sets, and grouped state structures for Vitesse.
+
+#import "std:math"
+#import "std:memory"
+#import "std:os"
+rl :: #import "../raylib"
+
+MAX_SAMPLES        :: 6000
+MAX_OBJECTS        :: 1024
+MAX_TREES          :: 6000
+MAX_LIPS           :: 32
+MAX_RESPAWNS       :: 64
+GHOST_HZ           :: 30
+MAX_GHOST_FRAMES   :: GHOST_HZ * 600
+GRAVITY            :: f32(20.0)
+DEG_TO_RAD         :: f32(math.PI / 180.0)
+TRACK_COUNT        :: 6
+TRAINING_TRACK     :: TRACK_COUNT
+MENU_TRACK_COUNT   :: TRACK_COUNT + 1
+CUSTOM_TRACK       :: MENU_TRACK_COUNT
+CHECKPOINT_COUNT   :: 3
+OFF_TRACK_WIDTH    :: f32(6.0)
+BANK_HEIGHT        :: f32(2.0)
+NO_GROUND          :: f32(-1.0e9)
+CANYON_DEPTH       :: f32(70.0)
+MAX_POPUPS         :: 6
+MAX_PARTICLES      :: 600
+SNOW_COUNT         :: 500
+SPEED_LINE_COUNT   :: 90
+MAX_TRICK_UNITS    :: 8
+
+LEVEL_MAX_PIECES   :: 256
+LEVEL_MAX_OBJECTS  :: 512
+LEVEL_NAME_MAX     :: 48
+LEVEL_TEXT_MAX     :: 65536
+LEVEL_START_LENGTH :: 40
+LEVEL_END_LENGTH   :: 60 + 300
+LEVEL_MAX_LENGTH   :: MAX_SAMPLES - 1 - LEVEL_START_LENGTH - LEVEL_END_LENGTH
+LEVEL_MAX_LIPS     :: 32
+LEVEL_MAX_RESPAWNS :: 64
+LEVEL_OBJECT_STEP  :: f32(0.1)
+LEVEL_MAX_LATERAL  :: f32(20.0)
+LEVEL_ROCK_MIN_R   :: f32(0.3)
+LEVEL_ROCK_MAX_R   :: f32(3.0)
+
+REPLAY_HZ               :: 30
+REPLAY_MAX_FRAMES       :: REPLAY_HZ * 600
+REPLAY_MAX_EVENTS       :: 2048
+REPLAY_RECENT_KEEP      :: 10
+REPLAY_VERSION          :: 4
+REPLAY_VERSION_OFFICIAL :: 3
+REPLAY_FLAG_CUSTOM      :: u8(4)
+REPLAY_FRAME_BYTES_V2   :: 28
+REPLAY_FRAME_BYTES      :: 33
+MAX_REPLAY_ITEMS        :: 300
+MAX_LEVEL_ITEMS         :: 300
+EDITOR_HISTORY_CAPACITY :: 256
+
+LAND_PERFECT :: f32(8.0)
+LAND_GOOD    :: f32(16.0)
+LAND_MEH     :: f32(28.0)
+SPIN_DUR     :: f32(0.28)
+FLIP_DUR     :: f32(0.45)
+
+Ground_Kind :: enum u8 {
+	Ground   = 0,
+	Platform = 1,
+	Void     = 2,
+}
+
+Object_Kind :: enum i32 {
+	Rock = 0,
+	Tree = 1,
+	Pad  = 2,
+}
+
+Decor_Kind :: enum u8 {
+	Pine    = 0,
+	Cactus  = 1,
+	Mesa    = 2,
+	Islet   = 3,
+	Crystal = 4,
+	Pillar  = 5,
+}
+
+Theme_Kind :: enum i32 {
+	Snow   = 0,
+	Canyon = 1,
+	Sky    = 2,
+	Neon   = 3,
+}
+
+THEME_COUNT :: 4
+
+Piece_Kind :: enum i32 {
+	Segment = 0,
+	Jump    = 1,
+	Gap     = 2,
+	Rollers = 3,
+	Respawn = 4,
+}
+
+PIECE_COUNT :: 5
+
+Level_Object_Kind :: enum i32 {
+	Pad  = 0,
+	Rock = 1,
+	Tree = 2,
+}
+
+LEVEL_OBJECT_COUNT :: 3
+
+Screen_State :: enum i32 {
+	Menu    = 0,
+	Count   = 1,
+	Run     = 2,
+	Finish  = 3,
+	Replays = 4,
+	View    = 5,
+	Tricks  = 6,
+	Editor  = 7,
+	Levels  = 8,
+}
+
+Replay_Flag :: enum u8 {
+	Tuck     = 0,
+	Boost    = 1,
+	Drift    = 2,
+	Air      = 3,
+	FlipDiag = 4,
+	OffTrack = 5,
+}
+
+Replay_Flags :: bit_set[Replay_Flag; u8]
+
+Editor_Tool :: enum i32 {
+	Select = 0,
+	Pad    = 1,
+	Rock   = 2,
+	Tree   = 3,
+}
+
+Editor_Drag :: enum i32 {
+	None  = 0,
+	Right = 1,
+	Orbit = 2,
+	Pan   = 3,
+	Param = 4,
+	Obj   = 5,
+}
+
+Updater_State :: enum i32 {
+	Off         = 0,
+	Checking    = 1,
+	Up_To_Date  = 2,
+	Available   = 3,
+	Downloading = 4,
+	Ready       = 5,
+	Failed      = 6,
+}
+
+Rider_Part :: enum i32 {
+	Board    = 0,
+	Shoe     = 1,
+	Shin     = 2,
+	Thigh    = 3,
+	Pelvis   = 4,
+	Torso    = 5,
+	Tank     = 6,
+	Head     = 7,
+	UpperArm = 8,
+	Forearm  = 9,
+	Hand     = 10,
+}
+
+RIDER_PART_COUNT :: 11
+
+Sample :: struct {
+	px:    f32,
+	pz:    f32,
+	h:     f32,
+	psi:   f32,
+	theta: f32,
+	k:     f32,
+	w:     f32,
+	far_l: f32,
+	far_r: f32,
+	kind:  Ground_Kind,
+}
+
+Track_Object :: struct {
+	kind:   Object_Kind,
+	s:      f32,
+	x:      f32,
+	radius: f32,
+	used:   bool,
+	passed: bool,
+}
+
+Decor_Item :: struct {
+	s:     f32,
+	x:     f32,
+	pos:   rl.Vector3,
+	scale: f32,
+	color: rl.Color,
+	hit:   bool,
+	kind:  Decor_Kind,
+}
+
+Theme :: struct {
+	sky_top:     rl.Color,
+	sky_bottom:  rl.Color,
+	fog:         rl.Color,
+	fog_density: f32,
+	main1:       rl.Color,
+	main2:       rl.Color,
+	mark:        rl.Color,
+	dash:        rl.Color,
+	stripe1:     rl.Color,
+	stripe2:     rl.Color,
+	edge:        rl.Color,
+	bank1:       rl.Color,
+	bank2:       rl.Color,
+	terr1:       rl.Color,
+	terr2:       rl.Color,
+	side:        rl.Color,
+	under:       rl.Color,
+	abyss:       rl.Color,
+	rock:        rl.Color,
+	rock_line:   rl.Color,
+	obst1:       rl.Color,
+	obst2:       rl.Color,
+	spray:       rl.Color,
+	part:        rl.Color,
+	part_fall:   f32,
+	keel:        f32,
+	sun:         bool,
+	sun_stripes: bool,
+	sun1:        rl.Color,
+	sun2:        rl.Color,
+	arches:      bool,
+}
+
+Track :: struct {
+	name:           string,
+	samples:        [MAX_SAMPLES]Sample,
+	sample_count:   int,
+	objects:        [MAX_OBJECTS]Track_Object,
+	object_count:   int,
+	trees:          [MAX_TREES]Decor_Item,
+	tree_count:     int,
+	start_s:        f32,
+	finish_s:       f32,
+	checkpoints:    [CHECKPOINT_COUNT]f32,
+	cage:           bool,
+	lip_positions:  [MAX_LIPS]f32,
+	lip_count:      int,
+	theme:          Theme_Kind,
+	floating:       bool,
+	respawn_s:      [MAX_RESPAWNS]f32,
+	respawn_v:      [MAX_RESPAWNS]f32,
+	respawn_count:  int,
+	model:          rl.Model,
+	loaded:         bool,
+}
+
+Level_Piece :: struct {
+	kind:   Piece_Kind,
+	params: [5]f32,
+}
+
+Level_Object :: struct {
+	kind:   Level_Object_Kind,
+	piece:  int,
+	ds:     f32,
+	x:      f32,
+	radius: f32,
+}
+
+Level :: struct {
+	name:         [LEVEL_NAME_MAX]u8,
+	name_length:  int,
+	theme:        Theme_Kind,
+	floating:     bool,
+	start_slope:  f32,
+	start_width:  f32,
+	pieces:       [LEVEL_MAX_PIECES]Level_Piece,
+	piece_count:  int,
+	objects:      [LEVEL_MAX_OBJECTS]Level_Object,
+	object_count: int,
+}
+
+Piece_Info :: struct {
+	name:        string,
+	param_count: int,
+	param_names: [5]string,
+	param_min:   [5]f32,
+	param_max:   [5]f32,
+	param_step:  [5]f32,
+	param_def:   [5]f32,
+}
+
+Popup :: struct {
+	text:        [64]u8,
+	text_length: int,
+	color:       rl.Color,
+	life:        f32,
+	max_life:    f32,
+}
+
+Particle :: struct {
+	pos:      rl.Vector3,
+	vel:      rl.Vector3,
+	life:     f32,
+	max_life: f32,
+	size:     f32,
+	color:    rl.Color,
+}
+
+Speed_Line :: struct {
+	angle:  f32,
+	radius: f32,
+	length: f32,
+	width:  f32,
+}
+
+Trick_Unit :: struct {
+	spins:      int,
+	flips:      int,
+	flip_first: bool,
+	dir:        int,
+	grab:       int,
+	grab_time:  f32,
+}
+
+Player :: struct {
+	s:             f32,
+	prev_s:        f32,
+	x:             f32,
+	y:             f32,
+	v:             f32,
+	vh:            f32,
+	vy:            f32,
+	a:             f32,
+	pitch:         f32,
+	steer:         f32,
+	lean:          f32,
+	air:           bool,
+	air_time:      f32,
+	meter:         f32,
+	boosting:      bool,
+	tuck:          bool,
+	drift:         bool,
+	wobble:        f32,
+	z_lock:        bool,
+	dsdt:          f32,
+	off_track:     bool,
+	off_time:      f32,
+	takeoff_pitch: f32,
+	pitch_hold:    f32,
+	drift_time:    f32,
+	drift_dir:     int,
+	fall_t:        f32,
+	last_safe_s:   f32,
+	squash:        f32,
+	squash_v:      f32,
+	anim_t:        f32,
+	air_k:         f32,
+	tuck_k:        f32,
+	boost_k:       f32,
+	anim_prev_air: bool,
+	trick_queue:   [4]int,
+	trick_dir:     [4]int,
+	trick_q_count: int,
+	trick_cur:     int,
+	trick_cur_dir: int,
+	trick_t:       f32,
+	trick_dur:     f32,
+	trick_active:  bool,
+	unit_open:     bool,
+	trick_ease_in: bool,
+	trick_ease_out: bool,
+	trick_chain:   bool,
+	units:         [MAX_TRICK_UNITS]Trick_Unit,
+	unit_count:    int,
+	spin_base:     f32,
+	spin_vis:      f32,
+	flip_vis:      f32,
+	flip_diag:     bool,
+	grab_now:      int,
+	grab_vis:      int,
+	grab_blend:    f32,
+	crouch:        f32,
+}
+
+Input :: struct {
+	left:       bool,
+	right:      bool,
+	up:         bool,
+	down:       bool,
+	boost:      bool,
+	drift:      bool,
+	up_pressed: bool,
+	grab_h:     bool,
+	grab_j:     bool,
+	k_pressed:  bool,
+	l_pressed:  bool,
+}
+
+Pose :: struct {
+	crouch:     f32,
+	grab_blend: f32,
+	grab:       int,
+	tuck:       bool,
+	spin:       f32,
+	flip:       f32,
+	flip_diag:  bool,
+	squash:     f32,
+	t:          f32,
+	speed:      f32,
+	steer:      f32,
+	air_k:      f32,
+	tuck_k:     f32,
+	boost_k:    f32,
+}
+
+Ghost_Frame :: struct {
+	s:     f32,
+	x:     f32,
+	y:     f32,
+	a:     f32,
+	pitch: f32,
+}
+
+Ghost_Record :: struct {
+	has_data:    bool,
+	best:        f32,
+	splits:      [CHECKPOINT_COUNT]f32,
+	frame_count: int,
+	frames:      [MAX_GHOST_FRAMES]Ghost_Frame,
+}
+
+Replay_Frame :: struct {
+	s:          f32,
+	x:          f32,
+	y:          f32,
+	a:          f32,
+	pitch:      f32,
+	lean:       f32,
+	spin:       f32,
+	flip:       f32,
+	speed:      f32,
+	meter:      f32,
+	crouch:     f32,
+	grab_blend: f32,
+	steer:      f32,
+	grab:       u8,
+	flags:      Replay_Flags,
+	tuck_k:     f32,
+	air_k:      f32,
+	boost_k:    f32,
+	squash:     f32,
+}
+
+Replay_Event :: struct {
+	t:           f32,
+	color:       rl.Color,
+	text:        [48]u8,
+	text_length: int,
+}
+
+Replay_Header :: struct {
+	track:             int,
+	finished:          bool,
+	finish_time:       f32,
+	duration:          f32,
+	track_hash:        u32,
+	date:              i64,
+	frame_count:       int,
+	event_count:       int,
+	version:           int,
+	level_name:        [LEVEL_NAME_MAX]u8,
+	level_name_length: int,
+}
+
+// Persistent heap-allocated game state containers to keep .bss and stack small.
+track_state: ^Track
+ghost_best: ^Ghost_Record
+ghost_rec_frames: []Ghost_Frame
+current_level: ^Level
+current_level_path: [512]u8
+current_level_path_length: int
+
+frame_arena_backing: []u8
+frame_arena: memory.Arena
+core_initialized: bool
+
+ensure_core_initialized :: proc() {
+	if core_initialized do return
+	alloc := os.heap_allocator()
+
+	t_ptr, t_err := memory.new(Track, alloc)
+	assert(t_err == .None)
+	track_state = t_ptr
+
+	g_ptr, g_err := memory.new(Ghost_Record, alloc)
+	assert(g_err == .None)
+	ghost_best = g_ptr
+
+	rec_slice, rec_err := memory.make_slice(Ghost_Frame, MAX_GHOST_FRAMES, alloc)
+	assert(rec_err == .None)
+	ghost_rec_frames = rec_slice
+
+	lv_ptr, lv_err := memory.new(Level, alloc)
+	assert(lv_err == .None)
+	current_level = lv_ptr
+
+	frame_bytes, fa_err := memory.allocate_bytes(1024 * 1024, 16, alloc)
+	assert(fa_err == .None)
+	frame_arena_backing = frame_bytes
+	frame_arena = memory.arena_make(frame_arena_backing)
+
+	core_initialized = true
+}
+
+reset_frame_arena :: proc() {
+	memory.arena_clear(&frame_arena)
+}
+
+frame_allocator :: proc() -> Allocator {
+	ensure_core_initialized()
+	return memory.arena_allocator(&frame_arena)
+}
+
+level_name_string :: proc "contextless" (level: ^Level) -> string {
+	return transmute(string)(level.name[:level.name_length])
+}
+
+current_level_path_string :: proc "contextless" () -> string {
+	return transmute(string)(current_level_path[:current_level_path_length])
+}
+
+set_current_level_path :: proc "contextless" (value: string) {
+	limit := len(value)
+	if limit > len(current_level_path) do limit = len(current_level_path)
+	if limit > 0 do _ = memory.bytes_copy(current_level_path[:limit], (transmute([]u8)value)[:limit])
+	current_level_path_length = limit
+}

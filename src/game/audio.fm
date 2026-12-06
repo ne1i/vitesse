@@ -1,0 +1,41 @@
+#module game
+
+// Procedural wind audio synthesis running on Raylib's audio thread via proc "c".
+// Uses atomic bit-packed f32 values to communicate volume and filter cutoff without locks.
+
+#import "std:math"
+
+wind_volume_bits: Atomic(u32)
+wind_cutoff_bits: Atomic(u32)
+
+// Audio thread local filter state.
+wind_lowpass_1: f32
+wind_lowpass_2: f32
+wind_smooth_vol: f32
+wind_smooth_cut: f32 = 0.05
+wind_noise_seed: u32 = 12345
+
+set_wind_audio :: proc "contextless" (volume: f32, cutoff: f32) {
+	wind_volume_bits.store(transmute(u32)volume, .Relaxed)
+	wind_cutoff_bits.store(transmute(u32)cutoff, .Relaxed)
+}
+
+wind_audio_callback :: proc "c" (buffer_data: rawptr, frames: u32) {
+	if buffer_data == nil do return
+	samples := ([^]i16)(buffer_data)
+	target_vol := transmute(f32)wind_volume_bits.load(.Relaxed)
+	target_cut := transmute(f32)wind_cutoff_bits.load(.Relaxed)
+	if target_cut < 0.001 do target_cut = 0.05
+
+	for i in u32(0) ..< frames {
+		wind_smooth_vol += (target_vol - wind_smooth_vol) * 0.0005
+		wind_smooth_cut += (target_cut - wind_smooth_cut) * 0.0005
+		wind_noise_seed = wind_noise_seed * 1664525 + 1013904223
+		white := (f32(wind_noise_seed >> 9) / 8388608.0) * 2.0 - 1.0
+		wind_lowpass_1 += wind_smooth_cut * (white - wind_lowpass_1)
+		wind_lowpass_2 += wind_smooth_cut * (wind_lowpass_1 - wind_lowpass_2)
+		out := wind_lowpass_2 * wind_smooth_vol * (1.2 / math.sqrt(wind_smooth_cut))
+		out = math.tanh(out)
+		samples[i] = i16(out * 30000.0)
+	}
+}

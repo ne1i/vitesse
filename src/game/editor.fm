@@ -1,0 +1,2151 @@
+#module game
+
+// 3D immediate-mode 2-pass level editor with 256-step undo/redo history, orbital camera,
+// quad picking, object tools, presets, frieze, help overlay, test mode, and debug shots.
+
+#import "std:format"
+#import "std:math"
+#import "std:memory"
+#import "std:os"
+#import "std:path"
+#import "std:strings"
+rl :: #import "../raylib"
+
+Editor_Snapshot :: struct {
+	level: Level,
+	sel:   int,
+	id:    u32,
+}
+
+ed_hist: []Editor_Snapshot
+ed_hist_count: int
+ed_hist_pos: int
+ed_next_id: u32 = 1
+ed_saved_id: u32
+ed_merge_key: int
+ed_merge_time: f64
+
+ed_sel: int = -1
+ed_param: int
+ed_tool: Editor_Tool = .Select
+ed_dirty: bool
+ed_built_time: f64
+ed_starts: [LEVEL_MAX_PIECES + 1]f32
+
+ed_tgt: rl.Vector3
+ed_tgt_goal: rl.Vector3
+ed_yaw: f32
+ed_yaw_goal: f32
+ed_pitch: f32
+ed_pitch_goal: f32
+ed_dist: f32
+ed_dist_goal: f32
+ed_view: rl.Matrix
+ed_proj: rl.Matrix
+
+ed_clip_piece: Level_Piece
+ed_clip_objs: [LEVEL_MAX_OBJECTS]Level_Object
+ed_clip_count: int
+ed_has_clip: bool
+
+ed_drag: Editor_Drag = .None
+ed_pan_btn: i32
+ed_drag_param: int
+ed_drag_obj: int = -1
+ed_drag_tobj: int = -1
+ed_drag_start: rl.Vector2
+ed_drag_t0: f64
+ed_drag_val0: f32
+ed_drag_moved: bool
+ed_hover_obj: int = -1
+ed_hover_piece: int = -3
+ed_pick_ok: bool
+ed_pick_s: f32
+ed_pick_x: f32
+ed_naming: bool
+ed_name_fresh: bool
+ed_name_bak: [LEVEL_NAME_MAX]u8
+ed_name_bak_len: int
+ed_confirm: bool
+ed_help_open: bool
+ed_ignore_t: f32
+ed_fr_scroll: f32
+ed_fr_scroll_goal: f32
+ed_fr_sel_seen: int = -999
+ed_pass_draw: bool
+ed_click_used: bool
+ed_on_ui: bool
+ed_in_modal: bool
+ed_mouse: rl.Vector2
+ed_fake_mouse: bool
+ed_fake_m: rl.Vector2
+ed_rep_t: f64
+ed_rep_id: int
+ed_cursor: i32 = rl.MOUSE_CURSOR_DEFAULT
+ed_want_cursor: i32 = rl.MOUSE_CURSOR_DEFAULT
+
+ED_START_INFO :: Piece_Info{
+	name        = "Départ",
+	param_count = 2,
+	param_names = {"pente", "largeur", "", "", ""},
+	param_min   = {-30, 6, 0, 0, 0},
+	param_max   = {45, 40, 0, 0, 0},
+	param_step  = {1, 1, 0, 0, 0},
+	param_def   = {10, 24, 0, 0, 0},
+}
+
+ED_SHORT :: [Piece_Kind]string{
+	.Segment = "Piste",
+	.Jump    = "Tremp.",
+	.Gap     = "Vide",
+	.Rollers = "Bosses",
+	.Respawn = "Repr.",
+}
+
+ED_DESC :: [Piece_Kind]string{
+	.Segment = "Ligne droite ou virage. La pente et la largeur évoluent doucement jusqu'aux valeurs indiquées (valeurs de fin de pièce).",
+	.Jump    = "Cassure nette de la pente : la piste repart avec cet angle. Après une pente douce, un angle fort fait décoller. Négatif : la piste remonte (kicker).",
+	.Gap     = "Trou sans sol. La pente du vide règle la hauteur de l'autre bord : plus elle est forte, plus la réception est basse.",
+	.Rollers = "Vagues autour d'une pente moyenne. Amplitude : creux des vagues ; onde : distance entre deux bosses.",
+	.Respawn = "Point de reprise : après une chute, on repart d'ici avec cette vitesse.",
+}
+
+ED_PRESETS :: [5]string{"Saut complet", "Saut + vide", "Virage gauche", "Virage droite", "Slalom"}
+ED_SELC    :: rl.Color{255, 196, 40, 255}
+ED_ACCENT  :: rl.Color{255, 122, 24, 255}
+ED_TXT2    :: rl.Color{175, 188, 214, 255}
+
+ensure_editor_history :: proc() {
+	if len(ed_hist) > 0 do return
+	slice, err := memory.make_slice(Editor_Snapshot, EDITOR_HISTORY_CAPACITY, os.heap_allocator())
+	assert(err == .None)
+	ed_hist = slice
+}
+
+ed_ctrl :: proc() -> bool { return rl.IsKeyDown(rl.KEY_LEFT_CONTROL) || rl.IsKeyDown(rl.KEY_RIGHT_CONTROL) }
+ed_shift :: proc() -> bool { return rl.IsKeyDown(rl.KEY_LEFT_SHIFT) || rl.IsKeyDown(rl.KEY_RIGHT_SHIFT) }
+ed_alt :: proc() -> bool { return rl.IsKeyDown(rl.KEY_LEFT_ALT) || rl.IsKeyDown(rl.KEY_RIGHT_ALT) }
+ed_kp :: proc(k: i32) -> bool { return rl.IsKeyPressed(k) }
+ed_kpr :: proc(k: i32) -> bool { return rl.IsKeyPressed(k) || rl.IsKeyPressedRepeat(k) }
+
+ed_piece_color :: proc "contextless" (kind: Piece_Kind) -> rl.Color {
+	switch kind {
+	case .Segment: return rl.Color{64, 118, 206, 255}
+	case .Jump:    return rl.Color{240, 128, 28, 255}
+	case .Gap:     return rl.Color{168, 48, 72, 255}
+	case .Rollers: return rl.Color{60, 158, 88, 255}
+	case .Respawn: return rl.Color{150, 86, 210, 255}
+	}
+	return rl.Color{130, 140, 160, 255}
+}
+
+ed_obj_color :: proc "contextless" (kind: Level_Object_Kind) -> rl.Color {
+	if kind == .Pad do return rl.Color{0, 210, 255, 255}
+	if kind == .Rock do return rl.Color{170, 150, 140, 255}
+	return rl.Color{40, 190, 90, 255}
+}
+
+ed_rect :: proc(r: rl.Rectangle, rad: f32, c: rl.Color) {
+	m := fmin_f32(r.width, r.height)
+	rl.DrawRectangleRounded(r, clamp_f32(2.0 * rad / m, 0.0, 1.0) if m > 0.0 else 0.0, 6, c)
+}
+
+ed_rect_lines :: proc(r: rl.Rectangle, rad: f32, th: f32, c: rl.Color) {
+	m := fmin_f32(r.width, r.height)
+	rl.DrawRectangleRoundedLinesEx(r, clamp_f32(2.0 * rad / m, 0.0, 1.0) if m > 0.0 else 0.0, 6, th, c)
+}
+
+ed_fit :: proc(text: string, size: i32, max_w: f32) -> string {
+	if f32(measure_text_f(text, size)) <= max_w do return text
+	buf: [256]u8
+	n := copy_into_buffer(buf[:250], text)
+	for n > 0 {
+		n -= 1
+		for n > 0 && (buf[n] & 0xC0) == 0x80 do n -= 1
+		buf[n] = '.'
+		buf[n + 1] = '.'
+		cand := transmute(string)(buf[:n + 2])
+		if f32(measure_text_f(cand, size)) <= max_w {
+			return frame_format("{}", cand)
+		}
+	}
+	return ""
+}
+
+ed_wrap :: proc(text: string, x: f32, y_in: f32, size: i32, max_w: f32, bottom: f32, c: rl.Color) -> f32 {
+	y := y_in
+	line_buf: [300]u8
+	line_len := 0
+	rest := text
+	for len(rest) > 0 {
+		for len(rest) > 0 && rest[0] == ' ' do rest = rest[1:]
+		if len(rest) == 0 do break
+		word, after, found := strings.cut_byte(rest, ' ')
+		if found do rest = after
+		else { word = rest; rest = "" }
+
+		test_buf: [300]u8
+		tl := 0
+		if line_len > 0 {
+			tl += copy_into_buffer(test_buf[tl:], transmute(string)(line_buf[:line_len]))
+			tl += copy_into_buffer(test_buf[tl:], " ")
+		}
+		tl += copy_into_buffer(test_buf[tl:], word)
+		test_str := transmute(string)(test_buf[:tl])
+		if line_len > 0 && f32(measure_text_f(test_str, size)) > max_w {
+			if y + f32(size) > bottom do return y
+			draw_text_f(transmute(string)(line_buf[:line_len]), i32(x), i32(y), size, c)
+			y += f32(size + 4)
+			line_len = copy_into_buffer(line_buf[:], word)
+		} else {
+			line_len = copy_into_buffer(line_buf[:], test_str)
+		}
+	}
+	if line_len > 0 && y + f32(size) <= bottom {
+		draw_text_f(transmute(string)(line_buf[:line_len]), i32(x), i32(y), size, c)
+		y += f32(size + 4)
+	}
+	return y
+}
+
+ed_keys :: proc(seq: string, x: i32, y: i32, h: i32, draw: bool) -> i32 {
+	cx := x
+	rest := seq
+	for len(rest) > 0 {
+		for len(rest) > 0 && rest[0] == ' ' do rest = rest[1:]
+		if len(rest) == 0 do break
+		tok, after, found := strings.cut_byte(rest, ' ')
+		if found do rest = after
+		else { tok = rest; rest = "" }
+		if tok == "+" || tok == "/" {
+			fs := h * 55 / 100
+			if draw do draw_text_f(tok, cx + 1, y + (h - fs) / 2, fs, rl.Color{220, 230, 250, 255})
+			cx += measure_text_f(tok, fs) + 4
+		} else {
+			cx += draw_key_token(tok, cx, y, h, draw) + 3
+		}
+	}
+	return cx - x - 3
+}
+
+// ---------------------------------------------------------------- Geometry
+ed_compute_starts :: proc "contextless" () {
+	for i in 0 ..= current_level.piece_count {
+		ed_starts[i] = level_piece_start(current_level, i)
+	}
+}
+
+ed_s0 :: proc "contextless" (k: int) -> f32 {
+	if k < 0 do return 0.0
+	idx := k if k < current_level.piece_count else current_level.piece_count
+	return ed_starts[idx]
+}
+
+ed_s1 :: proc "contextless" (k: int) -> f32 {
+	if k < 0 do return ed_starts[0]
+	idx := k + 1 if k + 1 <= current_level.piece_count else current_level.piece_count
+	return ed_starts[idx]
+}
+
+ed_piece_at_s :: proc "contextless" (s: f32) -> int {
+	if s < ed_starts[0] do return -1
+	k := level_piece_at(current_level, s)
+	return k if k >= 0 else -2
+}
+
+ed_state_before :: proc "contextless" (k: int) -> (slope: f32, width: f32) {
+	slope = current_level.start_slope
+	width = current_level.start_width
+	limit := k if k < current_level.piece_count else current_level.piece_count
+	for i in 0 ..< limit {
+		p := &current_level.pieces[i]
+		switch p.kind {
+		case .Segment: slope = p.params[2]; width = p.params[3]
+		case .Jump:    slope = p.params[0]
+		case .Gap:     slope = p.params[2]
+		case .Rollers: slope = p.params[1]
+		case .Respawn:
+		}
+	}
+	return slope, width
+}
+
+ed_nearest_s :: proc "contextless" (p: rl.Vector3) -> f32 {
+	best := f32(1e30)
+	bi := 0
+	for i := 0; i < track_state.sample_count; i += 2 {
+		dx := track_state.samples[i].px - p.x
+		dz := track_state.samples[i].pz - p.z
+		dy := (track_state.samples[i].h - p.y) * 0.3
+		d := dx * dx + dz * dz + dy * dy
+		if d < best { best = d; bi = i }
+	}
+	return f32(bi)
+}
+
+// ---------------------------------------------------------------- History
+ed_modified :: proc "contextless" () -> bool {
+	if len(ed_hist) == 0 do return false
+	return ed_hist[ed_hist_pos].id != ed_saved_id
+}
+
+ed_touch :: proc "contextless" () {
+	ed_compute_starts()
+	ed_dirty = true
+}
+
+ed_hist_reset :: proc() {
+	ensure_editor_history()
+	ed_hist_count = 1
+	ed_hist_pos = 0
+	ed_hist[0] = Editor_Snapshot{level = current_level^, sel = ed_sel, id = ed_next_id}
+	ed_next_id += 1
+	ed_saved_id = ed_hist[0].id
+	ed_merge_key = 0
+}
+
+ed_commit :: proc(key: int) {
+	ensure_editor_history()
+	now := rl.GetTime()
+	if key != 0 && key == ed_merge_key && now - ed_merge_time < 0.6 && ed_hist_pos == ed_hist_count - 1 && ed_hist_pos > 0 {
+		ed_hist[ed_hist_pos] = Editor_Snapshot{level = current_level^, sel = ed_sel, id = ed_next_id}
+		ed_next_id += 1
+	} else {
+		if ed_hist_pos + 1 >= EDITOR_HISTORY_CAPACITY {
+			for i in 0 ..< EDITOR_HISTORY_CAPACITY - 1 {
+				ed_hist[i] = ed_hist[i + 1]
+			}
+			ed_hist_pos -= 1
+		}
+		ed_hist_pos += 1
+		ed_hist_count = ed_hist_pos + 1
+		ed_hist[ed_hist_pos] = Editor_Snapshot{level = current_level^, sel = ed_sel, id = ed_next_id}
+		ed_next_id += 1
+	}
+	ed_merge_key = key
+	ed_merge_time = now
+	ed_touch()
+}
+
+ed_info :: proc "contextless" () -> Piece_Info {
+	if ed_sel < 0 do return ED_START_INFO
+	return PIECE_INFOS[current_level.pieces[ed_sel].kind]
+}
+
+ed_clamp_sel :: proc "contextless" () {
+	if ed_sel >= current_level.piece_count do ed_sel = current_level.piece_count - 1
+	if ed_sel < -1 do ed_sel = -1
+	np := ed_info().param_count
+	if ed_param >= np do ed_param = np - 1
+	if ed_param < 0 do ed_param = 0
+}
+
+ed_restore :: proc(pos: int) {
+	ed_hist_pos = pos
+	current_level^ = ed_hist[pos].level
+	ed_sel = ed_hist[pos].sel
+	ed_merge_key = 0
+	ed_clamp_sel()
+	ed_touch()
+}
+
+ed_undo :: proc() {
+	if ed_hist_pos <= 0 { set_status("Rien à annuler"); return }
+	ed_restore(ed_hist_pos - 1)
+}
+
+ed_redo :: proc() {
+	if ed_hist_pos >= ed_hist_count - 1 { set_status("Rien à rétablir"); return }
+	ed_restore(ed_hist_pos + 1)
+}
+
+ed_rebuild :: proc() {
+	current_track = CUSTOM_TRACK
+	loaded_track = -1
+	load_track(CUSTOM_TRACK)
+	ed_dirty = false
+	ed_built_time = rl.GetTime()
+	ed_drag_tobj = -1
+	ed_compute_starts()
+}
+
+// ---------------------------------------------------------------- Orbital Camera & Picking
+ed_wrap_angle :: proc "contextless" (a_in: f32) -> f32 {
+	a := a_in
+	pi := f32(math.PI)
+	for a > pi do a -= 2.0 * pi
+	for a < -pi do a += 2.0 * pi
+	return a
+}
+
+ed_apply_cam :: proc() {
+	cp := math.cos(ed_pitch)
+	game_camera.target = ed_tgt
+	game_camera.position = v3(
+		ed_tgt.x - math.sin(ed_yaw) * cp * ed_dist,
+		ed_tgt.y + math.sin(ed_pitch) * ed_dist,
+		ed_tgt.z - math.cos(ed_yaw) * cp * ed_dist,
+	)
+	game_camera.up = v3(0, 1, 0)
+	game_camera.fovy = 55.0
+	game_camera.projection = rl.CAMERA_PERSPECTIVE
+	w := rl.GetScreenWidth()
+	hh := rl.GetScreenHeight()
+	ed_view = rl.matrix_look_at(game_camera.position, game_camera.target, game_camera.up)
+	aspect := f64(w) / f64(hh if hh > 0 else 1)
+	ed_proj = rl.matrix_perspective(f64(game_camera.fovy) * math.PI / 180.0, aspect, rl.rlGetCullDistanceNear(), rl.rlGetCullDistanceFar())
+}
+
+ed_focus :: proc(snap: bool) {
+	if ed_dirty do ed_rebuild()
+	if track_state.sample_count < 3 do return
+	s0 := ed_s0(ed_sel)
+	s1 := ed_s1(ed_sel)
+	if s1 - s0 < 1.0 { s0 -= 35.0; s1 += 55.0 }
+	mx := f32(track_state.sample_count - 2)
+	s0 = clamp_f32(s0, 0.0, mx)
+	s1 = clamp_f32(s1, 0.0, mx)
+	sm := (s0 + s1) * 0.5
+	a := track_position_ground(s0, 0, 0)
+	b := track_position_ground(s1, 0, 0)
+	m := track_position_ground(sm, 0, 0)
+	ed_tgt_goal = rl.vector3_scale(rl.vector3_add(rl.vector3_add(a, b), rl.vector3_scale(m, 2.0)), 0.25)
+	ext := fmax_f32(rl.vector3_distance(a, b), 2.0 * fmax_f32(rl.vector3_distance(a, m), rl.vector3_distance(b, m)))
+	ed_dist_goal = clamp_f32(ext * 0.8 + 26.0, 40.0, 900.0)
+	yaw := sample_at(sm).psi + 0.5
+	ed_yaw_goal = ed_yaw + ed_wrap_angle(yaw - ed_yaw)
+	ed_pitch_goal = 0.48
+	if snap {
+		ed_tgt = ed_tgt_goal
+		ed_dist = ed_dist_goal
+		ed_yaw = ed_yaw_goal
+		ed_pitch = ed_pitch_goal
+	}
+}
+
+ed_cam_step :: proc(dt: f32) {
+	k := 1.0 - math.exp(-dt * 8.0)
+	ed_tgt = rl.vector3_lerp(ed_tgt, ed_tgt_goal, k)
+	ed_dist += (ed_dist_goal - ed_dist) * k
+	ed_yaw += (ed_yaw_goal - ed_yaw) * k
+	ed_pitch += (ed_pitch_goal - ed_pitch) * k
+	ed_apply_cam()
+}
+
+ed_to_screen :: proc(p: rl.Vector3) -> (sp: rl.Vector2, depth: f32, ok: bool) {
+	vm := ed_view
+	pm := ed_proj
+	vx := vm.m0 * p.x + vm.m4 * p.y + vm.m8 * p.z + vm.m12
+	vy := vm.m1 * p.x + vm.m5 * p.y + vm.m9 * p.z + vm.m13
+	vz := vm.m2 * p.x + vm.m6 * p.y + vm.m10 * p.z + vm.m14
+	cx := pm.m0 * vx + pm.m4 * vy + pm.m8 * vz + pm.m12
+	cy := pm.m1 * vx + pm.m5 * vy + pm.m9 * vz + pm.m13
+	cw := pm.m3 * vx + pm.m7 * vy + pm.m11 * vz + pm.m15
+	if cw < 0.1 do return rl.Vector2{}, 0.0, false
+	sp = rl.Vector2{
+		(cx / cw + 1.0) * 0.5 * f32(rl.GetScreenWidth()),
+		(1.0 - cy / cw) * 0.5 * f32(rl.GetScreenHeight()),
+	}
+	return sp, cw, true
+}
+
+ed_bary :: proc "contextless" (p: rl.Vector2, a: rl.Vector2, b: rl.Vector2, c: rl.Vector2) -> (u: f32, v: f32, inside: bool) {
+	d := (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+	if fabs_f32(d) < 1e-6 do return 0.0, 0.0, false
+	px := p.x - a.x
+	py := p.y - a.y
+	u = (px * (c.y - a.y) - (c.x - a.x) * py) / d
+	v = ((b.x - a.x) * py - px * (b.y - a.y)) / d
+	return u, v, u >= -0.001 && v >= -0.001 && u + v <= 1.002
+}
+
+ed_pick :: proc(m: rl.Vector2) -> (out_s: f32, out_x: f32, hit: bool) {
+	if track_state.sample_count < 3 do return 0.0, 0.0, false
+	best := f32(1e30)
+	pl, pr: rl.Vector2
+	wl, wr: f32
+	ok_prev := false
+	for i in 0 ..< track_state.sample_count - 1 {
+		sm := &track_state.samples[i]
+		hw := sm.w * 0.5 + 1.0
+		l, lw, ok_l := ed_to_screen(sample_point(sm, -hw, 0.0))
+		r, rw, ok_r := ed_to_screen(sample_point(sm, hw, 0.0))
+		ok := ok_l && ok_r
+		if ok && ok_prev {
+			minx := fmin_f32(fmin_f32(pl.x, pr.x), fmin_f32(l.x, r.x))
+			maxx := fmax_f32(fmax_f32(pl.x, pr.x), fmax_f32(l.x, r.x))
+			miny := fmin_f32(fmin_f32(pl.y, pr.y), fmin_f32(l.y, r.y))
+			maxy := fmax_f32(fmax_f32(pl.y, pr.y), fmax_f32(l.y, r.y))
+			if m.x >= minx && m.x <= maxx && m.y >= miny && m.y <= maxy {
+				s := f32(0.0)
+				xn := f32(0.0)
+				inside := false
+				u1, v1, in1 := ed_bary(m, pl, pr, r)
+				if in1 {
+					s = f32(i - 1) + v1
+					xn = -1.0 + 2.0 * u1 + 2.0 * v1
+					inside = true
+				} else {
+					u2, v2, in2 := ed_bary(m, pl, r, l)
+					if in2 {
+						s = f32(i - 1) + u2 + v2
+						xn = -1.0 + 2.0 * u2
+						inside = true
+					}
+				}
+				w := (wl + wr + lw + rw) * 0.25
+				if inside && w < best {
+					best = w
+					hit = true
+					h0 := track_state.samples[i - 1].w * 0.5 + 1.0
+					f := s - f32(i - 1)
+					out_s = s
+					out_x = clamp_f32(xn, -1.0, 1.0) * (h0 + (hw - h0) * f)
+				}
+			}
+		}
+		pl = l; pr = r; wl = lw; wr = rw; ok_prev = ok
+	}
+	return out_s, out_x, hit
+}
+
+ed_obj_pos :: proc "contextless" (o: ^Level_Object, up: f32) -> rl.Vector3 {
+	s := ed_s0(o.piece) + o.ds
+	return track_position_ground(clamp_f32(s, 0.0, f32(track_state.sample_count - 2)), o.x, up)
+}
+
+ed_obj_under_mouse :: proc() -> int {
+	best := -1
+	bd := f32(1e9)
+	f := f32(rl.GetScreenHeight()) / (2.0 * math.tan(game_camera.fovy * 0.5 * DEG_TO_RAD))
+	for i in 0 ..< current_level.object_count {
+		o := &current_level.objects[i]
+		if o.piece < 0 || o.piece >= current_level.piece_count do continue
+		sp, w, ok := ed_to_screen(ed_obj_pos(o, f32(2.5) if o.kind == .Tree else f32(0.6)))
+		if !ok do continue
+		rad_world := f32(2.8) if (o.kind == .Pad || o.kind == .Tree) else o.radius * 1.3 + 0.4
+		rad := fmax_f32(10.0, rad_world * f / w)
+		dd := rl.vector2_distance(sp, ed_mouse)
+		if dd < rad && dd < bd { bd = dd; best = i }
+	}
+	return best
+}
+
+ed_find_tobj :: proc "contextless" (o: ^Level_Object) -> int {
+	kind := Object_Kind.Pad if o.kind == .Pad else (Object_Kind.Rock if o.kind == .Rock else Object_Kind.Tree)
+	s := ed_s0(o.piece) + o.ds
+	best := -1
+	bd := f32(1.0)
+	for i in 0 ..< track_state.object_count {
+		if track_state.objects[i].kind != kind do continue
+		d := fabs_f32(track_state.objects[i].s - s) + fabs_f32(track_state.objects[i].x - o.x)
+		if d < bd { bd = d; best = i }
+	}
+	return best
+}
+
+// ---------------------------------------------------------------- Actions
+ed_select :: proc(k_in: int, focus: bool) {
+	k := k_in
+	if k < -1 do k = -1
+	if k > current_level.piece_count - 1 do k = current_level.piece_count - 1
+	if k != ed_sel do ed_param = 0
+	ed_sel = k
+	ed_clamp_sel()
+	if focus do ed_focus(false)
+}
+
+ed_param_ptr :: proc "contextless" (k: int) -> ^f32 {
+	if ed_sel < 0 {
+		return &current_level.start_slope if k == 0 else &current_level.start_width
+	}
+	return &current_level.pieces[ed_sel].params[k]
+}
+
+ed_clamp_objs :: proc "contextless" () {
+	for i in 0 ..< current_level.object_count {
+		level_clamp_object(current_level, &current_level.objects[i])
+	}
+}
+
+ed_set_param :: proc(k: int, v_in: f32) {
+	info := ed_info()
+	if k < 0 || k >= info.param_count do return
+	v := level_quantize(v_in, info.param_min[k], info.param_max[k], info.param_step[k])
+	p := ed_param_ptr(k)
+	if p^ == v do return
+	p^ = v
+	ed_clamp_objs()
+	ed_commit(1000 + (ed_sel + 1) * 8 + k)
+}
+
+ed_step_param :: proc(k: int, n: int) {
+	info := ed_info()
+	if k < 0 || k >= info.param_count do return
+	ed_set_param(k, ed_param_ptr(k)^ + f32(n) * info.param_step[k])
+}
+
+ed_new_piece :: proc "contextless" (kind: Piece_Kind, at: int) -> Level_Piece {
+	pc := level_default_piece(kind)
+	sl, w := ed_state_before(at)
+	if kind == .Segment {
+		if sl >= 4.0 && sl <= 35.0 do pc.params[2] = sl
+		pc.params[3] = w
+	}
+	if kind == .Rollers && sl >= 4.0 && sl <= 30.0 do pc.params[1] = sl
+	return pc
+}
+
+ed_add :: proc(kind: Piece_Kind) {
+	at := ed_sel + 1
+	pc := ed_new_piece(kind, at)
+	if !level_insert_piece(current_level, at, &pc) {
+		set_status("Nombre maximum de pièces atteint")
+		return
+	}
+	ed_sel = at
+	ed_param = 0
+	ed_commit(0)
+	ed_focus(false)
+}
+
+ed_preset :: proc(k: int) {
+	at := ed_sel + 1
+	sl, w := ed_state_before(at)
+	slope := sl if (sl >= 4.0 && sl <= 35.0) else f32(18.0)
+	ps: [4]Level_Piece
+	n := 0
+	Preset_Obj :: struct { rel: int, kind: Level_Object_Kind, ds: f32, x: f32, r: f32 }
+	ob: [8]Preset_Obj
+	no := 0
+	switch k {
+	case 0:
+		ps[0] = Level_Piece{.Segment, {40, 0, 6, w, 0}}
+		ps[1] = Level_Piece{.Jump, {24, 0, 0, 0, 0}}
+		ps[2] = Level_Piece{.Segment, {140, 0, 22, w, 0}}
+		n = 3
+		ob[0] = Preset_Obj{0, .Pad, 15, 0, 0}
+		no = 1
+	case 1:
+		ps[0] = Level_Piece{.Segment, {60, 0, 8, w, 0}}
+		ps[1] = Level_Piece{.Jump, {22, 0, 0, 0, 0}}
+		ps[2] = Level_Piece{.Gap, {24, 20, 20, 0, 0}}
+		ps[3] = Level_Piece{.Segment, {120, 0, 18, w, 0}}
+		n = 4
+		ob[0] = Preset_Obj{0, .Pad, 25, 0, 0}
+		no = 1
+	case 2:
+		ps[0] = Level_Piece{.Segment, {160, -70, slope, w, 0}}
+		n = 1
+	case 3:
+		ps[0] = Level_Piece{.Segment, {160, 70, slope, w, 0}}
+		n = 1
+	case:
+		ps[0] = Level_Piece{.Segment, {240, 0, slope, w, 0}}
+		n = 1
+		for i in 0 ..< 6 {
+			ob[no] = Preset_Obj{0, .Rock, 30.0 + f32(i) * 35.0, (f32(1.0) if (i % 2) != 0 else f32(-1.0)) * w * 0.18, 1.1}
+			no += 1
+		}
+	}
+	if current_level.piece_count + n > LEVEL_MAX_PIECES {
+		set_status("Nombre maximum de pièces atteint")
+		return
+	}
+	for i in 0 ..< n do _ = level_insert_piece(current_level, at + i, &ps[i])
+	for i := 0; i < no && current_level.object_count < LEVEL_MAX_OBJECTS; i += 1 {
+		o := Level_Object{ob[i].kind, at + ob[i].rel, ob[i].ds, ob[i].x, ob[i].r}
+		level_clamp_object(current_level, &o)
+		current_level.objects[current_level.object_count] = o
+		current_level.object_count += 1
+	}
+	ed_sel = at + n - 1
+	ed_param = 0
+	ed_commit(0)
+	ed_focus(false)
+}
+
+ed_set_type :: proc(kind: Piece_Kind) {
+	if ed_sel < 0 do return
+	pc := &current_level.pieces[ed_sel]
+	if pc.kind == kind do return
+	old_len := level_piece_length(pc)
+	np := ed_new_piece(kind, ed_sel)
+	if old_len > 0 && level_piece_length(&np) > 0 do np.params[0] = f32(old_len)
+	level_clamp_piece(&np)
+	pc^ = np
+	ed_param = 0
+	ed_clamp_objs()
+	ed_commit(0)
+}
+
+ed_delete_sel :: proc() {
+	if ed_sel < 0 { set_status("Le départ ne se supprime pas"); return }
+	level_delete_piece(current_level, ed_sel)
+	if ed_sel >= current_level.piece_count do ed_sel = current_level.piece_count - 1
+	ed_clamp_sel()
+	ed_commit(0)
+}
+
+ed_copy :: proc() {
+	if ed_sel < 0 do return
+	ed_clip_piece = current_level.pieces[ed_sel]
+	ed_clip_count = 0
+	for i in 0 ..< current_level.object_count {
+		if current_level.objects[i].piece == ed_sel {
+			ed_clip_objs[ed_clip_count] = current_level.objects[i]
+			ed_clip_objs[ed_clip_count].piece = 0
+			ed_clip_count += 1
+		}
+	}
+	ed_has_clip = true
+	if ed_clip_count > 0 {
+		set_status(frame_format("Pièce copiée ({}, {} objet{})", PIECE_INFOS[ed_clip_piece.kind].name, ed_clip_count, "s" if ed_clip_count > 1 else ""))
+	} else {
+		set_status(frame_format("Pièce copiée ({})", PIECE_INFOS[ed_clip_piece.kind].name))
+	}
+}
+
+ed_paste_data :: proc(pc: ^Level_Piece, objs: []Level_Object) {
+	at := ed_sel + 1
+	if !level_insert_piece(current_level, at, pc) {
+		set_status("Nombre maximum de pièces atteint")
+		return
+	}
+	for i := 0; i < len(objs) && current_level.object_count < LEVEL_MAX_OBJECTS; i += 1 {
+		o := objs[i]
+		o.piece = at
+		current_level.objects[current_level.object_count] = o
+		current_level.object_count += 1
+	}
+	ed_sel = at
+	ed_clamp_sel()
+	ed_commit(0)
+	ed_focus(false)
+}
+
+ed_paste :: proc() {
+	if !ed_has_clip { set_status("Presse-papiers vide : Ctrl+C sur une pièce d'abord"); return }
+	ed_paste_data(&ed_clip_piece, ed_clip_objs[:ed_clip_count])
+}
+
+ed_dup_objs_scratch: [LEVEL_MAX_OBJECTS]Level_Object
+
+ed_duplicate :: proc() {
+	if ed_sel < 0 do return
+	n := 0
+	for i in 0 ..< current_level.object_count {
+		if current_level.objects[i].piece == ed_sel {
+			ed_dup_objs_scratch[n] = current_level.objects[i]
+			n += 1
+		}
+	}
+	pc := current_level.pieces[ed_sel]
+	ed_paste_data(&pc, ed_dup_objs_scratch[:n])
+}
+
+ed_move :: proc(dir: int) {
+	a := ed_sel
+	b := ed_sel + dir
+	if a < 0 || b < 0 || b >= current_level.piece_count do return
+	tmp := current_level.pieces[a]
+	current_level.pieces[a] = current_level.pieces[b]
+	current_level.pieces[b] = tmp
+	for i in 0 ..< current_level.object_count {
+		if current_level.objects[i].piece == a do current_level.objects[i].piece = b
+		else if current_level.objects[i].piece == b do current_level.objects[i].piece = a
+	}
+	ed_sel = b
+	ed_commit(0)
+}
+
+ed_place_obj :: proc(kind: Level_Object_Kind, s: f32, x_in: f32) {
+	k := ed_piece_at_s(s)
+	if k < 0 { set_status("Les objets se posent sur les pièces, pas sur le départ ni l'arrivée"); return }
+	if int(s) < track_state.sample_count && track_state.samples[int(s)].kind == .Void {
+		set_status("Pas d'objet au-dessus du vide")
+		return
+	}
+	hw := half_width(s) - 0.6
+	x := clamp_f32(x_in, -hw, hw)
+	idx := level_add_object_at(current_level, kind, s, x)
+	if idx < 0 { set_status(frame_format("Impossible de poser l'objet (maximum {})", LEVEL_MAX_OBJECTS)); return }
+	if kind == .Rock do current_level.objects[idx].radius = 1.1
+	ed_commit(0)
+}
+
+ed_delete_obj :: proc(i: int) {
+	if i < 0 || i >= current_level.object_count do return
+	level_delete_object(current_level, i)
+	ed_hover_obj = -1
+	ed_commit(0)
+}
+
+ed_slug :: proc "contextless" (name: string, out: []u8) -> string {
+	lat :: "aaaaaaaceeeeiiiidnooooo-ouuuuyty"
+	bytes := transmute([]u8)name
+	n := 0
+	dash := false
+	i := 0
+	for i < len(bytes) && n < len(out) - 1 {
+		b := bytes[i]
+		ch: u8 = 0
+		if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') do ch = b
+		else if b >= 'A' && b <= 'Z' do ch = b + 32
+		else if b == 0xC3 && i + 1 < len(bytes) && bytes[i + 1] >= 0x80 && bytes[i + 1] <= 0xBF {
+			ch = lat[int((bytes[i + 1] - 0x80) & 31)]
+			i += 1
+		} else if b >= 0x80 {
+			for i + 1 < len(bytes) && (bytes[i + 1] & 0xC0) == 0x80 do i += 1
+		}
+		if ch != 0 && ch != '-' {
+			if dash && n > 0 { out[n] = '-'; n += 1 }
+			out[n] = ch
+			n += 1
+			dash = false
+		} else {
+			dash = true
+		}
+		i += 1
+	}
+	if n == 0 do n = copy_into_buffer(out, "niveau")
+	return transmute(string)(out[:n])
+}
+
+ed_save :: proc() -> bool {
+	path_buf: [512]u8
+	out_path := ""
+	cur := current_level_path_string()
+	if len(cur) > 0 {
+		n := copy_into_buffer(path_buf[:], cur)
+		out_path = transmute(string)(path_buf[:n])
+	} else {
+		slug_buf: [64]u8
+		slug := ed_slug(level_name_string(current_level), slug_buf[:])
+		out_path, _ = format.to_buffer(path_buf[:], "{}/{}.vniv", level_dir(), slug)
+		if os.exists(out_path) {
+			for k in 2 ..< 10000 {
+				out_path, _ = format.to_buffer(path_buf[:], "{}/{}-{}.vniv", level_dir(), slug, k)
+				if !os.exists(out_path) do break
+			}
+		}
+	}
+	if len(out_path) >= len(current_level_path) - 1 || !level_save(current_level, out_path) {
+		set_status(frame_format("Impossible d'enregistrer : {}", out_path))
+		return false
+	}
+	set_current_level_path(out_path)
+	ed_saved_id = ed_hist[ed_hist_pos].id
+	msg_buf: [160]u8
+	valid, msg := level_validate(current_level, msg_buf[:])
+	if !valid && len(msg) > 0 {
+		set_status(frame_format("Enregistré ({}) - attention : {}", path.base_name(out_path), msg))
+	} else {
+		set_status(frame_format("Niveau enregistré : {}", path.base_name(out_path)))
+	}
+	return true
+}
+
+ed_export_scratch: [LEVEL_TEXT_MAX]u8
+
+ed_export_text :: proc() {
+	n := level_serialize(current_level, ed_export_scratch[:])
+	if n < 0 { set_status("Niveau trop gros pour être copié"); return }
+	rl.SetClipboardText(to_cstring(transmute(string)(ed_export_scratch[:n])))
+	set_status("Niveau copié dans le presse-papiers (texte)")
+}
+
+ed_do_quit :: proc() {
+	ed_confirm = false
+	ed_naming = false
+	ed_drag = .None
+	fd := current_theme().fog_density
+	rl.SetShaderValue(fog_shader, loc_fog_density, &fd, rl.SHADER_UNIFORM_FLOAT)
+	if ed_cursor != rl.MOUSE_CURSOR_DEFAULT {
+		rl.SetMouseCursor(rl.MOUSE_CURSOR_DEFAULT)
+		ed_cursor = rl.MOUSE_CURSOR_DEFAULT
+	}
+	screen_state = .Levels
+	menu_time = 0.0
+}
+
+ed_request_quit :: proc() {
+	if ed_modified() do ed_confirm = true
+	else do ed_do_quit()
+}
+
+ed_name_start :: proc() {
+	if ed_naming do return
+	ed_naming = true
+	ed_name_fresh = true
+	ed_name_bak_len = copy_into_buffer(ed_name_bak[:], level_name_string(current_level))
+	for rl.GetCharPressed() > 0 {}
+}
+
+ed_name_end :: proc(keep: bool) {
+	if !ed_naming do return
+	ed_naming = false
+	bak := transmute(string)(ed_name_bak[:ed_name_bak_len])
+	if !keep {
+		current_level.name_length = copy_into_buffer(current_level.name[:], bak)
+		return
+	}
+	nm_buf: [LEVEL_NAME_MAX]u8
+	nm_len := copy_into_buffer(nm_buf[:], level_name_string(current_level))
+	level_set_name(current_level, transmute(string)(nm_buf[:nm_len]))
+	if level_name_string(current_level) != bak do ed_commit(0)
+	ed_ignore_t = 0.15
+}
+
+// ---------------------------------------------------------------- Layout & 2-Pass Widgets
+Editor_Layout :: struct {
+	top:    rl.Rectangle,
+	left:   rl.Rectangle,
+	right:  rl.Rectangle,
+	frieze: rl.Rectangle,
+	help:   rl.Rectangle,
+	w:      i32,
+	h:      i32,
+}
+
+ed_layout :: proc() -> Editor_Layout {
+	l: Editor_Layout
+	l.w = rl.GetScreenWidth()
+	l.h = rl.GetScreenHeight()
+	m := f32(8.0)
+	top_h := f32(44.0)
+	help_h := f32(26.0)
+	fr_h := f32(74.0)
+	rw := f32(320.0) if l.w >= 1500 else (f32(300.0) if l.w >= 1100 else f32(250.0))
+	lw := f32(210.0) if l.w >= 1500 else f32(186.0)
+	l.top = rl.Rectangle{m, m, f32(l.w) - 2.0 * m, top_h}
+	l.help = rl.Rectangle{0.0, f32(l.h) - help_h, f32(l.w), help_h}
+	l.frieze = rl.Rectangle{m, f32(l.h) - help_h - m - fr_h, f32(l.w) - 2.0 * m, fr_h}
+	y0 := m + top_h + m
+	y1 := l.frieze.y - m
+	l.left = rl.Rectangle{m, y0, lw, y1 - y0}
+	l.right = rl.Rectangle{f32(l.w) - m - rw, y0, rw, y1 - y0}
+	return l
+}
+
+ed_mouse_on_ui :: proc() -> bool {
+	if ed_confirm || ed_help_open do return true
+	l := ed_layout()
+	rs := [5]rl.Rectangle{l.top, l.left, l.right, l.frieze, l.help}
+	for r in rs {
+		if rl.CheckCollisionPointRec(ed_mouse, r) do return true
+	}
+	return false
+}
+
+ed_hot :: proc(r: rl.Rectangle) -> bool {
+	if (ed_confirm || ed_help_open) && !ed_in_modal do return false
+	if ed_drag != .None do return false
+	return rl.CheckCollisionPointRec(ed_mouse, r)
+}
+
+ed_pressed :: proc(r: rl.Rectangle) -> bool {
+	if ed_pass_draw || ed_click_used || !ed_hot(r) || !rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT) do return false
+	ed_click_used = true
+	return true
+}
+
+ed_panel_bg :: proc(r: rl.Rectangle) {
+	if ed_pass_draw do ed_rect(r, 10.0, rl.Color{10, 14, 26, 205})
+}
+
+ed_btn :: proc(r: rl.Rectangle, label: string, key: string, on: bool, chip: rl.Color, fs: i32) -> bool {
+	if !ed_pass_draw do return ed_pressed(r)
+	hot := ed_hot(r)
+	bg := ED_ACCENT if on else (rl.Color{54, 64, 94, 240} if hot else rl.Color{28, 34, 54, 230})
+	ed_rect(r, 6.0, bg)
+	tx := r.x + 8.0
+	max_w := r.width - 16.0
+	if chip.a != 0 {
+		ed_rect(rl.Rectangle{r.x + 6.0, r.y + 5.0, 6.0, r.height - 10.0}, 2.0, chip)
+		tx += 10.0
+		max_w -= 10.0
+	}
+	kh := i32(fmin_f32(r.height - 8.0, 22.0))
+	show_key := len(key) > 0
+	if show_key {
+		kw := ed_keys(key, 0, 0, kh, false)
+		if f32(kw) < max_w * 0.55 {
+			_ = ed_keys(key, i32(r.x + r.width - f32(kw) - 6.0), i32(r.y + (r.height - f32(kh)) / 2.0 - 1.0), kh, true)
+			max_w -= f32(kw) + 6.0
+		} else {
+			show_key = false
+		}
+	}
+	t := ed_fit(label, fs, max_w)
+	ty := i32(r.y + (r.height - f32(fs)) / 2.0)
+	if !show_key && chip.a == 0 {
+		draw_text_f(t, i32(r.x + (r.width - f32(measure_text_f(t, fs))) / 2.0), ty, fs, rl.WHITE)
+	} else {
+		draw_text_f(t, i32(tx), ty, fs, rl.WHITE)
+	}
+	return false
+}
+
+ed_rep_btn :: proc(r: rl.Rectangle, id: int, label: string) -> bool {
+	if ed_pass_draw {
+		hot := ed_hot(r) || (ed_rep_id == id && rl.IsMouseButtonDown(rl.MOUSE_BUTTON_LEFT))
+		ed_rect(r, 5.0, rl.Color{64, 76, 110, 245} if hot else rl.Color{34, 42, 66, 235})
+		draw_text_f(label, i32(r.x + (r.width - f32(measure_text_f(label, 20))) / 2.0), i32(r.y + (r.height - 20.0) / 2.0), 20, rl.WHITE)
+		return false
+	}
+	now := rl.GetTime()
+	if ed_pressed(r) { ed_rep_id = id; ed_rep_t = now + 0.4; return true }
+	if ed_rep_id == id {
+		if !rl.IsMouseButtonDown(rl.MOUSE_BUTTON_LEFT) { ed_rep_id = 0; return false }
+		if rl.CheckCollisionPointRec(ed_mouse, r) && now >= ed_rep_t { ed_rep_t = now + 0.06; return true }
+	}
+	return false
+}
+
+ed_top_bar :: proc(r: rl.Rectangle) {
+	ed_panel_bg(r)
+	y := r.y + 6.0
+	h := r.height - 12.0
+	g := f32(6.0)
+	xr := r.x + r.width - 8.0
+	b_help := rl.Rectangle{xr - 34.0, y, 34.0, h}; xr -= 34.0 + g
+	b_quit := rl.Rectangle{xr - 122.0, y, 122.0, h}; xr -= 122.0 + g
+	b_save := rl.Rectangle{xr - 172.0, y, 172.0, h}; xr -= 172.0 + g
+	b_test := rl.Rectangle{xr - 104.0, y, 104.0, h}; xr -= 104.0 + 12.0
+	x := r.x + 8.0
+	w_mod := f32(86.0); w_theme := f32(132.0); w_susp := f32(140.0); w_start := f32(160.0)
+	show_start := true
+	name_w := xr - x - (w_mod + w_theme + w_susp + w_start + 4.0 * g)
+	if name_w < 150.0 { show_start = false; name_w += w_start + g }
+	name_w = clamp_f32(name_w, 100.0, 340.0)
+	b_name := rl.Rectangle{x, y, name_w, h}; x += name_w + g
+	r_mod := rl.Rectangle{x, y, w_mod, h}; x += w_mod + g
+	b_theme := rl.Rectangle{x, y, w_theme, h}; x += w_theme + g
+	b_susp := rl.Rectangle{x, y, w_susp, h}; x += w_susp + g
+	b_start := rl.Rectangle{x, y, w_start, h}
+	fs: i32 = 16
+	if !ed_pass_draw {
+		if ed_naming && rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT) && !rl.CheckCollisionPointRec(ed_mouse, b_name) do ed_name_end(true)
+		if ed_pressed(b_name) { if ed_naming do ed_name_fresh = false else do ed_name_start() }
+		if ed_pressed(b_theme) { current_level.theme = Theme_Kind((int(current_level.theme) + 1) % THEME_COUNT); ed_commit(0) }
+		if ed_pressed(b_susp) { current_level.floating = !current_level.floating; ed_commit(0) }
+		if show_start && ed_pressed(b_start) do ed_select(-1, true)
+		if ed_pressed(b_test) do editor_start_test(false)
+		if ed_pressed(b_save) do _ = ed_save()
+		if ed_pressed(b_quit) do ed_request_quit()
+		if ed_pressed(b_help) do ed_help_open = true
+		return
+	}
+	hot := ed_hot(b_name)
+	ed_rect(b_name, 6.0, rl.Color{6, 8, 16, 250} if ed_naming else (rl.Color{40, 48, 74, 240} if hot else rl.Color{20, 26, 44, 230}))
+	if ed_naming do ed_rect_lines(b_name, 6.0, 2.0, ED_ACCENT)
+	nfs: i32 = 20
+	nm := level_name_string(current_level)
+	tw := measure_text_f(nm, nfs)
+	avail := b_name.width - 18.0
+	if ed_naming {
+		rl.BeginScissorMode(i32(b_name.x) + 4, i32(b_name.y), i32(b_name.width) - 8, i32(b_name.height))
+		off := f32(tw) + 4.0 - avail if f32(tw) + 4.0 > avail else f32(0.0)
+		if ed_name_fresh && tw > 0 {
+			rl.DrawRectangle(i32(b_name.x + 8.0 - off), i32(b_name.y) + 6, tw + 2, i32(h) - 12, rl.Color{50, 110, 220, 220})
+		}
+		draw_text_f(nm, i32(b_name.x + 9.0 - off), i32(b_name.y + (h - f32(nfs)) / 2.0), nfs, rl.WHITE)
+		if fmod_f32(f32(rl.GetTime()), 1.0) < 0.6 {
+			rl.DrawRectangle(i32(b_name.x + 10.0 - off) + tw, i32(b_name.y) + 6, 2, i32(h) - 12, ED_ACCENT)
+		}
+		rl.EndScissorMode()
+	} else {
+		draw_text_f(ed_fit(nm, nfs, avail), i32(b_name.x) + 9, i32(b_name.y + (h - f32(nfs)) / 2.0), nfs, rl.WHITE)
+	}
+	if ed_modified() {
+		rl.DrawCircle(i32(r_mod.x) + 8, i32(r_mod.y + h / 2.0), 5.0, ED_ACCENT)
+		draw_text_f("modifié", i32(r_mod.x) + 18, i32(r_mod.y + (h - 16.0) / 2.0), 16, rl.Color{255, 190, 120, 255})
+	} else {
+		lbl := "enregistré" if current_level_path_length > 0 else "nouveau"
+		draw_text_f(lbl, i32(r_mod.x) + 4, i32(r_mod.y + (h - 16.0) / 2.0), 16, ED_TXT2)
+	}
+	th_idx := int(current_level.theme) % THEME_COUNT
+	_ = ed_btn(b_theme, frame_format("Thème : {}", LEVEL_THEME_DISPLAY[Theme_Kind(th_idx)]), "", false, rl.Color{}, fs)
+	_ = ed_btn(b_susp, frame_format("Suspendu : {}", "oui" if current_level.floating else "non"), "", false, rl.Color{}, fs)
+	if show_start {
+		_ = ed_btn(b_start, frame_format("Départ {}° · {} m", lround_f32(current_level.start_slope), lround_f32(current_level.start_width)), "", ed_sel < 0, rl.Color{}, fs)
+	}
+	_ = ed_btn(b_test, "Tester", "F5", false, rl.Color{}, fs)
+	_ = ed_btn(b_save, "Enregistrer", "Ctrl+S", false, rl.Color{}, fs)
+	_ = ed_btn(b_quit, "Quitter", "Échap", false, rl.Color{}, fs)
+	_ = ed_btn(b_help, "?", "", ed_help_open, rl.Color{}, 20)
+}
+
+ed_header :: proc(t: string, sub: string, x: f32, y: f32, w: f32) {
+	if !ed_pass_draw do return
+	draw_text_f(t, i32(x), i32(y), 16, rl.Color{255, 200, 80, 255})
+	if len(sub) > 0 {
+		tw := measure_text_f(t, 16)
+		draw_text_f(ed_fit(sub, 12, w - f32(tw) - 8.0), i32(x) + tw + 8, i32(y) + 4, 12, ED_TXT2)
+	}
+}
+
+ed_left_panel :: proc(r: rl.Rectangle) {
+	ed_panel_bg(r)
+	x := r.x + 10.0
+	w := r.width - 20.0
+	y := r.y + 10.0
+	hh := f32(24.0)
+	gap := f32(4.0)
+	bh := clamp_f32((r.height - 20.0 - 3.0 * hh - 16.0 - 14.0 * gap) / 14.0, 18.0, 30.0)
+	fs: i32 = 16 if bh >= 24.0 else 14
+	keys := [10]string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}
+	ed_header("AJOUTER", "à la suite", x, y, w); y += hh
+	for t in 0 ..< PIECE_COUNT {
+		kind := Piece_Kind(t)
+		if ed_btn(rl.Rectangle{x, y, w, bh}, PIECE_INFOS[kind].name, keys[t], false, ed_piece_color(kind), fs) do ed_add(kind)
+		y += bh + gap
+	}
+	y += 8.0
+	ed_header("PRÉRÉGLAGES", "", x, y, w); y += hh
+	for k in 0 ..< 5 {
+		if ed_btn(rl.Rectangle{x, y, w, bh}, ED_PRESETS[k], keys[5 + k], false, rl.Color{}, fs) do ed_preset(k)
+		y += bh + gap
+	}
+	y += 8.0
+	ed_header("OBJETS", "clic sur la piste", x, y, w); y += hh
+	tn := [4]string{"Sélection", "Boost", "Rocher", "Sapin"}
+	tk := [4]string{"V", "B", "R", "A"}
+	for t in 0 ..< 4 {
+		chip := rl.Color{} if t == 0 else ed_obj_color(Level_Object_Kind(t - 1))
+		if ed_btn(rl.Rectangle{x, y, w, bh}, tn[t], tk[t], ed_tool == Editor_Tool(t), chip, fs) do ed_tool = Editor_Tool(t)
+		y += bh + gap
+	}
+}
+
+ed_unit :: proc "contextless" (pn: string) -> string {
+	if strings.index(pn, "longueur") >= 0 || strings.index(pn, "largeur") >= 0 || strings.index(pn, "onde") >= 0 do return "m"
+	if strings.index(pn, "vitesse") >= 0 do return "m/s"
+	return "°"
+}
+
+ed_val_str :: proc(pn: string, v: f32) -> string {
+	u := ed_unit(pn)
+	iv := lround_f32(v)
+	if pn == "virage" do return frame_format("{}°", -iv if iv < 0 else iv)
+	if u == "m" do return frame_format("{} m", iv)
+	if u == "m/s" do return frame_format("{} m/s", iv)
+	return frame_format("{}°", iv)
+}
+
+ed_hint :: proc(pn: string, v: f32) -> string {
+	if pn == "virage" do return "à droite" if v > 0.0 else ("à gauche" if v < 0.0 else "tout droit")
+	if strings.index(pn, "pente") >= 0 || pn == "angle" do return "monte" if v < 0.0 else ("plat" if v == 0.0 else "descend")
+	if pn == "vitesse" do return frame_format("{} km/h", lround_f32(v * 3.6))
+	return ""
+}
+
+ed_param_row :: proc(row: rl.Rectangle, k: int) {
+	info := ed_info()
+	v := ed_param_ptr(k)^
+	pn := info.param_names[k]
+	bm := rl.Rectangle{row.x + 4.0, row.y + 21.0, 30.0, 24.0}
+	bp := rl.Rectangle{row.x + row.width - 34.0, row.y + 21.0, 30.0, 24.0}
+	bv := rl.Rectangle{bm.x + 34.0, row.y + 21.0, bp.x - 4.0 - (bm.x + 34.0), 24.0}
+	id := 10 + k * 2
+	mult := 10 if ed_shift() else 1
+	if !ed_pass_draw {
+		hot_row := ed_hot(row)
+		if ed_rep_btn(bm, id, "-") { ed_param = k; ed_step_param(k, -mult) }
+		if ed_rep_btn(bp, id + 1, "+") { ed_param = k; ed_step_param(k, mult) }
+		if ed_hot(bv) do ed_want_cursor = rl.MOUSE_CURSOR_RESIZE_EW
+		if ed_pressed(bv) {
+			ed_param = k
+			ed_drag = .Param
+			ed_drag_param = k
+			ed_drag_start = ed_mouse
+			ed_drag_val0 = v
+		} else if ed_pressed(row) {
+			ed_param = k
+		}
+		wh := rl.GetMouseWheelMove()
+		if hot_row && wh != 0.0 {
+			ed_param = k
+			ed_step_param(k, (1 if wh > 0.0 else -1) * mult)
+		}
+		return
+	}
+	sel := k == ed_param
+	if sel {
+		ed_rect(row, 6.0, rl.Color{255, 255, 255, 20})
+		rl.DrawRectangle(i32(row.x), i32(row.y) + 6, 3, i32(row.height) - 12, ED_SELC)
+	}
+	name_buf: [48]u8
+	name_len := copy_into_buffer(name_buf[:], pn)
+	if name_len > 0 && name_buf[0] >= 'a' && name_buf[0] <= 'z' do name_buf[0] -= 32
+	hint := ed_hint(pn, v)
+	hw := measure_text_f(hint, 14)
+	draw_text_f(ed_fit(transmute(string)(name_buf[:name_len]), 16, row.width - 16.0 - f32(hw) - 8.0), i32(row.x) + 8, i32(row.y) + 2, 16, rl.WHITE if sel else rl.Color{205, 214, 234, 255})
+	draw_text_f(hint, i32(row.x + row.width - 6.0) - hw, i32(row.y) + 4, 14, ED_TXT2)
+	_ = ed_rep_btn(bm, id, "-")
+	_ = ed_rep_btn(bp, id + 1, "+")
+	drag := ed_drag == .Param && ed_drag_param == k
+	ed_rect(bv, 5.0, rl.Color{90, 60, 20, 245} if drag else (rl.Color{44, 54, 84, 245} if ed_hot(bv) else rl.Color{14, 18, 32, 240}))
+	f := (v - info.param_min[k]) / fmax_f32(1e-3, info.param_max[k] - info.param_min[k])
+	rl.DrawRectangle(i32(bv.x) + 4, i32(bv.y + bv.height - 4.0), i32((bv.width - 8.0) * clamp_f32(f, 0.0, 1.0)), 2, ED_SELC if sel else rl.Color{120, 140, 180, 255})
+	vs := ed_val_str(pn, v)
+	draw_text_f(vs, i32(bv.x + (bv.width - f32(measure_text_f(vs, 18))) / 2.0), i32(bv.y) + 3, 18, rl.WHITE)
+}
+
+ed_right_panel :: proc(r: rl.Rectangle) {
+	ed_panel_bg(r)
+	x := r.x + 12.0
+	w := r.width - 24.0
+	y := r.y + 10.0
+	bottom := r.y + r.height - 10.0
+	info := ed_info()
+	start := ed_sel < 0
+	if ed_pass_draw {
+		tc := rl.Color{140, 150, 170, 255} if start else ed_piece_color(current_level.pieces[ed_sel].kind)
+		ed_rect(rl.Rectangle{x, y + 2.0, 8.0, 24.0}, 3.0, tc)
+		num := "" if start else frame_format("{} / {}", ed_sel + 1, current_level.piece_count)
+		nw := measure_text_f(num, 16)
+		draw_text_f(ed_fit(info.name, 24, w - 22.0 - f32(nw)), i32(x) + 16, i32(y) + 2, 24, rl.WHITE)
+		draw_text_f(num, i32(x + w) - nw, i32(y) + 8, 16, ED_TXT2)
+		s0 := ed_s0(ed_sel)
+		s1 := ed_s1(ed_sel)
+		sub := frame_format("de {} à {} m  ({} m)", int(s0), int(s1), int(s1 - s0)) if s1 - s0 >= 1.0 else frame_format("à {} m du haut", int(s0))
+		draw_text_f(ed_fit(sub, 14, w), i32(x), i32(y) + 32, 14, ED_TXT2)
+	}
+	y += 54.0
+	if !start {
+		cw := (w - 16.0) / 5.0
+		for t in 0 ..< PIECE_COUNT {
+			kind := Piece_Kind(t)
+			c := rl.Rectangle{x + f32(t) * (cw + 4.0), y, cw, 24.0}
+			cur := current_level.pieces[ed_sel].kind == kind
+			if !ed_pass_draw {
+				if ed_pressed(c) do ed_set_type(kind)
+				continue
+			}
+			pc := ed_piece_color(kind)
+			ed_rect(c, 5.0, pc if cur else (rl.Color{54, 64, 94, 240} if ed_hot(c) else rl.Color{26, 32, 50, 230}))
+			if !cur do rl.DrawRectangle(i32(c.x) + 3, i32(c.y) + 20, i32(c.width) - 6, 2, pc)
+			t2 := ed_fit(ED_SHORT[kind], 14, cw - 4.0)
+			draw_text_f(t2, i32(c.x + (cw - f32(measure_text_f(t2, 14))) / 2.0), i32(c.y) + 5, 14, rl.WHITE)
+		}
+		y += 32.0
+	}
+	for k in 0 ..< info.param_count {
+		if y + 48.0 > bottom do break
+		ed_param_row(rl.Rectangle{x - 4.0, y, w + 8.0, 48.0}, k)
+		y += 52.0
+	}
+	y += 4.0
+	if !start && y + 28.0 <= bottom {
+		bw := (w - 6.0) / 2.0
+		if ed_btn(rl.Rectangle{x, y, bw, 28.0}, "Dupliquer", "", false, rl.Color{}, 16) do ed_duplicate()
+		if ed_btn(rl.Rectangle{x + bw + 6.0, y, bw, 28.0}, "Supprimer", "", false, rl.Color{}, 16) do ed_delete_sel()
+		y += 34.0
+	}
+	if y + 28.0 <= bottom {
+		if ed_btn(rl.Rectangle{x, y, w, 28.0}, "Tester depuis le départ" if start else "Tester depuis ici", "F5" if start else "Maj + F5", false, rl.Color{}, 16) {
+			editor_start_test(!start)
+		}
+		y += 38.0
+	}
+	if !ed_pass_draw do return
+	if !start {
+		n := 0
+		for i in 0 ..< current_level.object_count {
+			if current_level.objects[i].piece == ed_sel do n += 1
+		}
+		if y + 16.0 <= bottom {
+			draw_text_f(frame_format("Objets sur la pièce : {}", n), i32(x), i32(y), 14, rl.Color{210, 220, 240, 255})
+			y += 22.0
+		}
+	}
+	desc := "Le départ : 40 m de piste avant la première pièce. La ligne d'arrivée est ajoutée après la dernière pièce." if start else ED_DESC[current_level.pieces[ed_sel].kind]
+	_ = ed_wrap(desc, x, y, 14, w, bottom, ED_TXT2)
+}
+
+// ---------------------------------------------------------------- Frieze
+ed_fr_x: [LEVEL_MAX_PIECES + 2]f32
+ed_fr_w: [LEVEL_MAX_PIECES + 2]f32
+ed_fr_total: f32
+
+ed_frieze_layout :: proc "contextless" (fr: rl.Rectangle) {
+	n := current_level.piece_count
+	total_len := f32(0.0)
+	nz := 0
+	for i in 0 ..< n {
+		l := level_piece_length(&current_level.pieces[i])
+		if l > 0 do total_len += f32(l)
+		else do nz += 1
+	}
+	avail := fr.width - 16.0 - 2.0 * 76.0 - f32(n + 2) * 4.0 - f32(nz) * 40.0
+	sc := clamp_f32(avail / total_len, 0.1, 1.6) if total_len > 0.0 else f32(1.0)
+	ed_fr_x[0] = 0.0; ed_fr_w[0] = 76.0
+	x := f32(80.0)
+	for i in 0 ..< n {
+		l := level_piece_length(&current_level.pieces[i])
+		w := fmax_f32(46.0, f32(l) * sc) if l > 0 else f32(40.0)
+		ed_fr_x[i + 1] = x; ed_fr_w[i + 1] = w; x += w + 4.0
+	}
+	ed_fr_x[n + 1] = x; ed_fr_w[n + 1] = 76.0; x += 76.0
+	ed_fr_total = x
+}
+
+ed_piece_info_str :: proc(p: ^Level_Piece) -> string {
+	switch p.kind {
+	case .Segment:
+		if fabs_f32(p.params[1]) >= 1.0 {
+			return frame_format("{} m {}{}°", int(p.params[0]), "D" if p.params[1] > 0.0 else "G", int(fabs_f32(p.params[1])))
+		}
+		return frame_format("{} m", int(p.params[0]))
+	case .Jump:    return frame_format("{}°", lround_f32(p.params[0]))
+	case .Gap:     return frame_format("{} m", int(p.params[0]))
+	case .Rollers: return frame_format("{} m", int(p.params[0]))
+	case .Respawn: return frame_format("{} m/s", int(p.params[0]))
+	}
+	return ""
+}
+
+ed_frieze :: proc(fr: rl.Rectangle) {
+	ed_panel_bg(fr)
+	ed_frieze_layout(fr)
+	vis := fr.width - 16.0
+	max_scroll := fmax_f32(0.0, ed_fr_total - vis)
+	bx0 := fr.x + 8.0
+	by := fr.y + 8.0
+	bh := fr.height - 22.0
+	if !ed_pass_draw {
+		if ed_sel != ed_fr_sel_seen {
+			ed_fr_sel_seen = ed_sel
+			j := ed_sel + 1
+			a := ed_fr_x[j] - 30.0
+			b := ed_fr_x[j] + ed_fr_w[j] + 30.0
+			if a < ed_fr_scroll_goal do ed_fr_scroll_goal = a
+			if b > ed_fr_scroll_goal + vis do ed_fr_scroll_goal = b - vis
+		}
+		if !ed_confirm && !ed_help_open && ed_drag == .None && rl.CheckCollisionPointRec(ed_mouse, fr) {
+			wh := rl.GetMouseWheelMove()
+			if wh != 0.0 do ed_fr_scroll_goal -= wh * 90.0
+		}
+		ed_fr_scroll_goal = clamp_f32(ed_fr_scroll_goal, 0.0, max_scroll)
+		ed_fr_scroll += (ed_fr_scroll_goal - ed_fr_scroll) * fmin_f32(1.0, rl.GetFrameTime() * 14.0)
+		if fabs_f32(ed_fr_scroll - ed_fr_scroll_goal) < 0.5 do ed_fr_scroll = ed_fr_scroll_goal
+		for j in 0 ..= current_level.piece_count + 1 {
+			b := rl.Rectangle{bx0 + ed_fr_x[j] - ed_fr_scroll, by, ed_fr_w[j], bh}
+			if b.x + b.width < fr.x || b.x > fr.x + fr.width do continue
+			if rl.CheckCollisionPointRec(ed_mouse, fr) && ed_pressed(b) {
+				if j <= current_level.piece_count do ed_select(j - 1, true)
+				else do set_status("L'arrivée est ajoutée automatiquement après la dernière pièce")
+			}
+		}
+		return
+	}
+	rl.BeginScissorMode(i32(fr.x) + 4, i32(fr.y), i32(fr.width) - 8, i32(fr.height))
+	for j in 0 ..= current_level.piece_count + 1 {
+		b := rl.Rectangle{bx0 + ed_fr_x[j] - ed_fr_scroll, by, ed_fr_w[j], bh}
+		if b.x + b.width < fr.x || b.x > fr.x + fr.width do continue
+		sel := j == ed_sel + 1
+		hot := rl.CheckCollisionPointRec(ed_mouse, b) && rl.CheckCollisionPointRec(ed_mouse, fr) && ed_hot(b)
+		fin := j == current_level.piece_count + 1
+		c := rl.Color{110, 120, 140, 255} if j == 0 else (rl.Color{60, 60, 70, 255} if fin else ed_piece_color(current_level.pieces[j - 1].kind))
+		if !sel do c = rl.ColorBrightness(c, -0.1 if hot else -0.35)
+		ed_rect(b, 6.0, c)
+		if fin {
+			for q in 0 ..< 6 {
+				rl.DrawRectangle(i32(b.x + 6.0 + f32(q * 6)), i32(b.y + 4.0), 6, 6, rl.WHITE if (q % 2) != 0 else rl.BLACK)
+			}
+		}
+		t1, t2: string
+		if j == 0 {
+			t1 = "Départ"
+			t2 = frame_format("{}° · {} m", lround_f32(current_level.start_slope), lround_f32(current_level.start_width))
+		} else if fin {
+			t1 = "Arrivée"
+			t2 = frame_format("{} m", int(ed_starts[current_level.piece_count]))
+		} else {
+			p := &current_level.pieces[j - 1]
+			t1 = PIECE_INFOS[p.kind].name if (level_piece_length(p) > 0 || b.width >= 70.0) else ED_SHORT[p.kind]
+			t2 = ed_piece_info_str(p)
+		}
+		tw := b.width - 10.0
+		if tw > 14.0 {
+			draw_text_f(ed_fit(t1, 16, tw), i32(b.x) + 6, i32(b.y) + (13 if fin else 6), 16, rl.WHITE)
+			draw_text_f(ed_fit(t2, 14, tw), i32(b.x) + 6, i32(b.y) + (31 if fin else 26), 14, rl.Color{235, 240, 250, 220})
+		}
+		if j >= 1 && !fin {
+			piece_len := level_piece_length(&current_level.pieces[j - 1])
+			for i in 0 ..< current_level.object_count {
+				o := &current_level.objects[i]
+				if o.piece != j - 1 do continue
+				f := o.ds / f32(piece_len) if piece_len > 0 else f32(0.5)
+				rl.DrawRectangle(i32(b.x + 3.0 + f * (b.width - 10.0)), i32(b.y + b.height - 9.0), 5, 5, ed_obj_color(o.kind))
+			}
+		}
+		if sel do ed_rect_lines(b, 6.0, 2.5, rl.WHITE)
+	}
+	j_ins := ed_sel + 1
+	ix := bx0 + ed_fr_x[j_ins] + ed_fr_w[j_ins] - ed_fr_scroll + 2.0
+	rl.DrawTriangle(rl.Vector2{ix - 6.0, fr.y + 1.0}, rl.Vector2{ix, fr.y + 8.0}, rl.Vector2{ix + 6.0, fr.y + 1.0}, ED_SELC)
+	rl.DrawTriangle(rl.Vector2{ix - 6.0, fr.y + 1.0}, rl.Vector2{ix + 6.0, fr.y + 1.0}, rl.Vector2{ix, fr.y + 8.0}, ED_SELC)
+	rl.EndScissorMode()
+	if max_scroll > 0.0 {
+		tw := vis * vis / ed_fr_total
+		tx := fr.x + 8.0 + (vis - tw) * (ed_fr_scroll / max_scroll)
+		rl.DrawRectangle(i32(fr.x) + 8, i32(fr.y + fr.height - 8.0), i32(vis), 3, rl.Color{255, 255, 255, 30})
+		rl.DrawRectangle(i32(tx), i32(fr.y + fr.height - 8.0), i32(tw), 3, rl.Color{255, 255, 255, 150})
+	}
+}
+
+// ---------------------------------------------------------------- Help & Modals
+Ed_Help_Item :: struct { k: string, t: string }
+
+ed_help_bar :: proc(r: rl.Rectangle) {
+	if !ed_pass_draw do return
+	rl.DrawRectangleRec(r, rl.Color{6, 10, 20, 200})
+	items := [10]Ed_Help_Item{
+		{"F1", "toutes les touches"}, {"", "Clic droit glissé : tourner  ·  Molette : zoom  ·  Clic milieu : déplacer"},
+		{"F", "recadrer"}, {"Ctrl + Z", "annuler"}, {"Ctrl + Y", "rétablir"}, {"Tab", "pièce suivante"},
+		{"HAUT BAS", "paramètre"}, {"GAUCHE DROITE", "régler"}, {"Suppr", "supprimer"}, {"F5", "tester"},
+	}
+	x: i32 = 10
+	kh: i32 = 18
+	fs: i32 = 14
+	y := i32(r.y) + 4
+	for it in items {
+		kw := ed_keys(it.k, 0, 0, kh, false) + 6 if len(it.k) > 0 else i32(0)
+		w := kw + measure_text_f(it.t, fs) + 22
+		if f32(x + w) > r.width - 6.0 do break
+		if len(it.k) > 0 do _ = ed_keys(it.k, x, y - 1, kh, true)
+		draw_text_f(it.t, x + kw, y + 2, fs, rl.Color{205, 215, 235, 255})
+		x += w
+	}
+}
+
+ed_help_overlay :: proc(w: i32, hh: i32) {
+	items := [24]Ed_Help_Item{
+		{"Clic", "choisir une pièce, poser un objet"}, {"Glisser", "déplacer un objet"},
+		{"Clic droit", "supprimer l'objet survolé"}, {"Clic droit glissé", "tourner autour"},
+		{"Molette", "zoom (sur un rocher : sa taille)"}, {"Clic milieu", "déplacer la vue (ou Maj + clic droit)"},
+		{"F", "recadrer sur la sélection"}, {"Tab / PgSuiv", "pièce suivante (Maj : précédente)"},
+		{"HAUT BAS", "choisir le paramètre"}, {"GAUCHE DROITE", "régler (Maj : x10)"},
+		{"T", "changer le type de la pièce"}, {"1 .. 5", "ajouter une pièce après la sélection"},
+		{"6 .. 0", "préréglages"}, {"V B R A", "outils : sélection, boost, rocher, sapin"},
+		{"Suppr", "supprimer l'objet survolé ou la pièce"}, {"Alt + GAUCHE DROITE", "déplacer la pièce"},
+		{"Ctrl + C / Ctrl + V", "copier / coller une pièce"}, {"Ctrl + D", "dupliquer la pièce"},
+		{"Ctrl + Z", "annuler"}, {"Ctrl + Y", "rétablir (ou Ctrl + Maj + Z)"},
+		{"Ctrl + S", "enregistrer"}, {"Ctrl + E", "copier le niveau en texte"},
+		{"F5", "tester depuis le départ"}, {"Maj + F5", "tester depuis la pièce choisie"},
+	}
+	n := len(items)
+	rows := (n + 1) / 2
+	lh: i32 = 30 if hh >= 700 else 24
+	kh := lh - 8
+	pw := fmin_f32(f32(w - 40), 1000.0)
+	ph := fmin_f32(f32(hh - 40), f32(90 + rows * int(lh) + 40))
+	b := rl.Rectangle{(f32(w) - pw) / 2.0, (f32(hh) - ph) / 2.0, pw, ph}
+	ed_in_modal = true
+	if !ed_pass_draw {
+		if rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT) && !ed_click_used {
+			ed_click_used = true
+			ed_help_open = false
+		}
+		ed_in_modal = false
+		return
+	}
+	rl.DrawRectangle(0, 0, w, hh, rl.Color{0, 0, 0, 130})
+	ed_rect(b, 12.0, rl.Color{12, 16, 30, 245})
+	draw_text_f("ÉDITEUR : TOUCHES ET SOURIS", i32(b.x) + 24, i32(b.y) + 18, 24, rl.Color{255, 200, 80, 255})
+	col_w := (pw - 48.0) / 2.0
+	for i in 0 ..< n {
+		c := i / rows
+		rr := i % rows
+		x := i32(b.x + 24.0 + f32(c) * col_w)
+		y := i32(b.y + 64.0 + f32(rr * int(lh)))
+		if f32(y + lh) > b.y + ph - 30.0 do continue
+		mouse := strings.has_prefix(items[i].k, "Clic") || items[i].k == "Glisser" || items[i].k == "Molette"
+		kw: i32
+		if mouse {
+			kw = measure_text_f(items[i].k, 16)
+			draw_text_f(items[i].k, x, y + 3, 16, rl.Color{140, 220, 255, 255})
+		} else {
+			kw = ed_keys(items[i].k, x, y, kh, true)
+		}
+		tx := f32(x) + fmax_f32(f32(kw + 10), 150.0)
+		draw_text_f(ed_fit(items[i].t, 16, col_w - (tx - f32(x)) - 10.0), i32(tx), y + 3, 16, rl.WHITE)
+	}
+	close_txt := "F1, Échap ou clic : fermer"
+	draw_text_f(close_txt, i32(b.x + pw - 24.0) - measure_text_f(close_txt, 14), i32(b.y + ph - 26.0), 14, ED_TXT2)
+	ed_in_modal = false
+}
+
+ed_confirm_box :: proc(w: i32, hh: i32) {
+	b := rl.Rectangle{f32(w) / 2.0 - 280.0, f32(hh) / 2.0 - 100.0, 560.0, 200.0}
+	ed_in_modal = true
+	bw := (b.width - 48.0 - 16.0) / 3.0
+	by := b.y + b.height - 58.0
+	b1 := rl.Rectangle{b.x + 24.0, by, bw, 36.0}
+	b2 := rl.Rectangle{b1.x + bw + 8.0, by, bw, 36.0}
+	b3 := rl.Rectangle{b2.x + bw + 8.0, by, bw, 36.0}
+	if ed_pass_draw {
+		rl.DrawRectangle(0, 0, w, hh, rl.Color{0, 0, 0, 140})
+		ed_rect(b, 12.0, rl.Color{14, 18, 34, 250})
+		ed_rect_lines(b, 12.0, 2.0, ED_ACCENT)
+		draw_text_f("Modifications non enregistrées", i32(b.x) + 24, i32(b.y) + 22, 24, rl.WHITE)
+		draw_text_f(ed_fit(frame_format("« {} »", level_name_string(current_level)), 18, b.width - 48.0), i32(b.x) + 24, i32(b.y) + 60, 18, rl.Color{255, 220, 160, 255})
+		draw_text_f("Enregistrer avant de quitter ?", i32(b.x) + 24, i32(b.y) + 86, 18, ED_TXT2)
+	}
+	if ed_btn(b1, "Enregistrer", "Entrée", false, rl.Color{}, 16) { if ed_save() do ed_do_quit() }
+	if ed_btn(b2, "Ne pas enreg.", "N", false, rl.Color{}, 16) do ed_do_quit()
+	if ed_btn(b3, "Annuler", "Échap", false, rl.Color{}, 16) do ed_confirm = false
+	ed_in_modal = false
+}
+
+ed_toast :: proc(l: Editor_Layout) {
+	if status_timer <= 0.0 || status_message_len == 0 do return
+	a := fmin_f32(1.0, status_timer)
+	x0 := l.left.x + l.left.width + 10.0
+	x1 := l.right.x - 10.0
+	max_w := x1 - x0
+	msg := status_text()
+	sz: i32 = 18
+	for sz > 12 && f32(measure_text_f(msg, sz)) > max_w - 30.0 do sz -= 2
+	t := ed_fit(msg, sz, max_w - 30.0)
+	tw := measure_text_f(t, sz) + 30
+	r := rl.Rectangle{(x0 + x1) / 2.0 - f32(tw) / 2.0, l.top.y + l.top.height + 10.0, f32(tw), f32(sz) + 16.0}
+	ed_rect(r, 8.0, rl.Color{0, 0, 0, u8(200.0 * a)})
+	draw_text_f(t, i32(r.x) + 15, i32(r.y) + 8, sz, rl.Color{255, 230, 120, u8(255.0 * a)})
+}
+
+ed_ui :: proc() {
+	l := ed_layout()
+	ed_top_bar(l.top)
+	ed_left_panel(l.left)
+	ed_right_panel(l.right)
+	ed_frieze(l.frieze)
+	ed_help_bar(l.help)
+	if ed_pass_draw do ed_toast(l)
+	if ed_help_open do ed_help_overlay(l.w, l.h)
+	if ed_confirm do ed_confirm_box(l.w, l.h)
+}
+
+// ---------------------------------------------------------------- Keyboard & Mouse 3D
+ed_keys_input :: proc() {
+	ctrl := ed_ctrl()
+	shift := ed_shift()
+	alt := ed_alt()
+	if ctrl {
+		if ed_kpr(rl.KEY_Z) || ed_kpr(rl.KEY_W) { if shift do ed_redo() else do ed_undo() }
+		else if ed_kpr(rl.KEY_Y) do ed_redo()
+		else if ed_kp(rl.KEY_C) do ed_copy()
+		else if ed_kp(rl.KEY_V) do ed_paste()
+		else if ed_kp(rl.KEY_D) do ed_duplicate()
+		else if ed_kp(rl.KEY_S) do _ = ed_save()
+		else if ed_kp(rl.KEY_E) do ed_export_text()
+		return
+	}
+	if ed_kp(rl.KEY_F5) { editor_start_test(shift); return }
+	if ed_kp(rl.KEY_F1) { ed_help_open = true; return }
+	if alt {
+		if ed_kpr(rl.KEY_LEFT) do ed_move(-1)
+		if ed_kpr(rl.KEY_RIGHT) do ed_move(1)
+		return
+	}
+	if ed_kp(rl.KEY_TAB) {
+		next := (current_level.piece_count - 1 if ed_sel <= -1 else ed_sel - 1) if shift else (-1 if ed_sel >= current_level.piece_count - 1 else ed_sel + 1)
+		ed_select(next, true)
+	}
+	if ed_kpr(rl.KEY_PAGE_DOWN) do ed_select(ed_sel + 1, true)
+	if ed_kpr(rl.KEY_PAGE_UP) do ed_select(ed_sel - 1, true)
+	if ed_kp(rl.KEY_HOME) do ed_select(-1, true)
+	if ed_kp(rl.KEY_END) do ed_select(current_level.piece_count - 1, true)
+	np := ed_info().param_count
+	if ed_kpr(rl.KEY_UP) do ed_param = (ed_param + np - 1) % np
+	if ed_kpr(rl.KEY_DOWN) do ed_param = (ed_param + 1) % np
+	if ed_kpr(rl.KEY_LEFT) do ed_step_param(ed_param, -10 if shift else -1)
+	if ed_kpr(rl.KEY_RIGHT) do ed_step_param(ed_param, 10 if shift else 1)
+	if ed_kp(rl.KEY_DELETE) || ed_kp(rl.KEY_BACKSPACE) {
+		if ed_hover_obj >= 0 do ed_delete_obj(ed_hover_obj)
+		else do ed_delete_sel()
+	}
+	num := [10]i32{rl.KEY_ONE, rl.KEY_TWO, rl.KEY_THREE, rl.KEY_FOUR, rl.KEY_FIVE, rl.KEY_SIX, rl.KEY_SEVEN, rl.KEY_EIGHT, rl.KEY_NINE, rl.KEY_ZERO}
+	kp := [10]i32{rl.KEY_KP_1, rl.KEY_KP_2, rl.KEY_KP_3, rl.KEY_KP_4, rl.KEY_KP_5, rl.KEY_KP_6, rl.KEY_KP_7, rl.KEY_KP_8, rl.KEY_KP_9, rl.KEY_KP_0}
+	for i in 0 ..< 10 {
+		if ed_kp(num[i]) || ed_kp(kp[i]) {
+			if i < 5 do ed_add(Piece_Kind(i))
+			else do ed_preset(i - 5)
+		}
+	}
+	if ed_kp(rl.KEY_V) do ed_tool = .Select
+	if ed_kp(rl.KEY_B) do ed_tool = .Select if ed_tool == .Pad else .Pad
+	if ed_kp(rl.KEY_R) do ed_tool = .Select if ed_tool == .Rock else .Rock
+	if ed_kp(rl.KEY_A) || ed_kp(rl.KEY_Q) do ed_tool = .Select if ed_tool == .Tree else .Tree
+	if ed_kp(rl.KEY_T) && ed_sel >= 0 {
+		cur_t := int(current_level.pieces[ed_sel].kind)
+		ed_set_type(Piece_Kind((cur_t + (PIECE_COUNT - 1 if shift else 1)) % PIECE_COUNT))
+	}
+	if ed_kp(rl.KEY_F) do ed_focus(false)
+	if ed_kp(rl.KEY_ESCAPE) && ed_ignore_t <= 0.0 {
+		if ed_tool != .Select do ed_tool = .Select
+		else do ed_request_quit()
+	}
+}
+
+ed_name_append :: proc "contextless" (bytes: []u8) {
+	if ed_name_fresh {
+		current_level.name_length = 0
+		ed_name_fresh = false
+	}
+	if current_level.name_length + len(bytes) < LEVEL_NAME_MAX {
+		_ = memory.bytes_copy(current_level.name[current_level.name_length:current_level.name_length + len(bytes)], bytes)
+		current_level.name_length += len(bytes)
+	}
+}
+
+ed_name_input :: proc() {
+	if ed_ctrl() && ed_kp(rl.KEY_V) {
+		cb := from_cstring(rl.GetClipboardText())
+		cb_bytes := transmute([]u8)cb
+		for b in cb_bytes {
+			if b == '\n' || b == '\r' do break
+			if b >= 32 {
+				single := [1]u8{b}
+				ed_name_append(single[:])
+			}
+		}
+		for rl.GetCharPressed() > 0 {}
+	}
+	for {
+		cp := rl.GetCharPressed()
+		if cp <= 0 do break
+		if cp < 32 || cp == 127 do continue
+		buf: [4]u8
+		n := encode_utf8_codepoint(cp, &buf)
+		if n > 0 do ed_name_append(buf[:n])
+	}
+	if ed_kpr(rl.KEY_BACKSPACE) && ed_name_fresh {
+		current_level.name_length = 0
+		ed_name_fresh = false
+	} else if ed_kpr(rl.KEY_BACKSPACE) {
+		n := current_level.name_length
+		if n > 0 {
+			n -= 1
+			for n > 0 && (current_level.name[n] & 0xC0) == 0x80 do n -= 1
+			current_level.name_length = n
+		}
+	}
+	if ed_kp(rl.KEY_ENTER) || ed_kp(rl.KEY_KP_ENTER) do ed_name_end(true)
+	else if ed_kp(rl.KEY_ESCAPE) { ed_name_end(false); ed_ignore_t = 0.15 }
+}
+
+ed_mouse_3d :: proc() {
+	shift := ed_shift()
+	d := rl.Vector2{} if ed_fake_mouse else rl.GetMouseDelta()
+	switch ed_drag {
+	case .Right:
+		if rl.vector2_distance(ed_mouse, ed_drag_start) > 4.0 do ed_drag = .Orbit
+		else if !rl.IsMouseButtonDown(rl.MOUSE_BUTTON_RIGHT) {
+			ed_drag = .None
+			if rl.GetTime() - ed_drag_t0 < 0.4 && ed_hover_obj >= 0 do ed_delete_obj(ed_hover_obj)
+		}
+		return
+	case .Orbit:
+		if !rl.IsMouseButtonDown(rl.MOUSE_BUTTON_RIGHT) { ed_drag = .None; return }
+		ed_yaw -= d.x * 0.006
+		ed_pitch = clamp_f32(ed_pitch + d.y * 0.005, 0.06, 1.5)
+		ed_yaw_goal = ed_yaw
+		ed_pitch_goal = ed_pitch
+		ed_apply_cam()
+		return
+	case .Pan:
+		if !rl.IsMouseButtonDown(ed_pan_btn) { ed_drag = .None; return }
+		sc := ed_dist * 0.0016
+		fwd := v3(math.sin(ed_yaw), 0.0, math.cos(ed_yaw))
+		right := v3(-math.cos(ed_yaw), 0.0, math.sin(ed_yaw))
+		mv := rl.vector3_add(rl.vector3_scale(right, -d.x * sc), rl.vector3_scale(fwd, d.y * sc / fmax_f32(0.3, math.sin(ed_pitch))))
+		ed_tgt = rl.vector3_add(ed_tgt, mv)
+		s := ed_nearest_s(ed_tgt)
+		ed_tgt.y += (track_height(s) - ed_tgt.y) * 0.15
+		ed_tgt_goal = ed_tgt
+		ed_apply_cam()
+		return
+	case .Param:
+		if !rl.IsMouseButtonDown(rl.MOUSE_BUTTON_LEFT) { ed_drag = .None; return }
+		ed_want_cursor = rl.MOUSE_CURSOR_RESIZE_EW
+		info := ed_info()
+		if ed_drag_param >= info.param_count { ed_drag = .None; return }
+		steps := round_f32((ed_mouse.x - ed_drag_start.x) / 7.0)
+		ed_set_param(ed_drag_param, ed_drag_val0 + steps * info.param_step[ed_drag_param] * (f32(10.0) if shift else f32(1.0)))
+		return
+	case .Obj:
+		if ed_drag_obj < 0 || ed_drag_obj >= current_level.object_count { ed_drag = .None; return }
+		if !ed_drag_moved && rl.vector2_distance(ed_mouse, ed_drag_start) > 4.0 do ed_drag_moved = true
+		if ed_drag_moved {
+			s, x, hit := ed_pick(ed_mouse)
+			if hit {
+				k := ed_piece_at_s(s)
+				if k >= 0 && track_state.samples[int(s)].kind != .Void {
+					o := &current_level.objects[ed_drag_obj]
+					hw := half_width(s) - 0.6
+					o.piece = k
+					o.ds = s - ed_starts[k]
+					o.x = clamp_f32(x, -hw, hw)
+					level_clamp_object(current_level, o)
+					if ed_drag_tobj >= 0 && ed_drag_tobj < track_state.object_count {
+						track_state.objects[ed_drag_tobj].s = ed_starts[k] + o.ds
+						track_state.objects[ed_drag_tobj].x = o.x
+					}
+				}
+			}
+		}
+		if !rl.IsMouseButtonDown(rl.MOUSE_BUTTON_LEFT) {
+			ed_drag = .None
+			if ed_drag_moved do ed_commit(0)
+			else do ed_select(current_level.objects[ed_drag_obj].piece, false)
+		}
+		return
+	case .None:
+	}
+
+	ed_pick_ok = false
+	ed_hover_obj = -1
+	ed_hover_piece = -3
+	if ed_on_ui do return
+	ed_pick_s, ed_pick_x, ed_pick_ok = ed_pick(ed_mouse)
+	ed_hover_obj = ed_obj_under_mouse()
+	if ed_pick_ok && ed_tool == .Select && ed_hover_obj < 0 do ed_hover_piece = ed_piece_at_s(ed_pick_s)
+	wh := rl.GetMouseWheelMove()
+	if wh != 0.0 {
+		if ed_hover_obj >= 0 && current_level.objects[ed_hover_obj].kind == .Rock {
+			o := &current_level.objects[ed_hover_obj]
+			r0 := o.radius
+			o.radius = level_quantize(o.radius + (f32(0.1) if wh > 0.0 else f32(-0.1)) * (f32(5.0) if shift else f32(1.0)), LEVEL_ROCK_MIN_R, LEVEL_ROCK_MAX_R, LEVEL_OBJECT_STEP)
+			if o.radius != r0 {
+				ed_commit(5000 + ed_hover_obj)
+				for i in 0 ..< track_state.object_count {
+					if track_state.objects[i].kind == .Rock && fabs_f32(track_state.objects[i].s - (ed_starts[o.piece] + o.ds)) < 0.05 && fabs_f32(track_state.objects[i].x - o.x) < 0.05 {
+						track_state.objects[i].radius = o.radius
+					}
+				}
+			}
+		} else {
+			ed_dist_goal = clamp_f32(ed_dist_goal * math.pow(f32(0.85), wh), 8.0, 1400.0)
+		}
+	}
+	if rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_RIGHT) {
+		if shift { ed_drag = .Pan; ed_pan_btn = rl.MOUSE_BUTTON_RIGHT }
+		else { ed_drag = .Right; ed_drag_start = ed_mouse; ed_drag_t0 = rl.GetTime() }
+	}
+	if rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_MIDDLE) {
+		ed_drag = .Pan
+		ed_pan_btn = rl.MOUSE_BUTTON_MIDDLE
+	}
+	if rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT) && !ed_click_used {
+		if ed_hover_obj >= 0 {
+			ed_drag = .Obj
+			ed_drag_obj = ed_hover_obj
+			ed_drag_start = ed_mouse
+			ed_drag_moved = false
+			ed_drag_tobj = ed_find_tobj(&current_level.objects[ed_drag_obj])
+		} else if ed_tool != .Select {
+			if ed_pick_ok do ed_place_obj(Level_Object_Kind(int(ed_tool) - 1), ed_pick_s, ed_pick_x)
+		} else if ed_pick_ok {
+			k := ed_piece_at_s(ed_pick_s)
+			if k >= -1 do ed_select(k, false)
+		}
+	}
+}
+
+// ---------------------------------------------------------------- Public Editor API
+editor_open :: proc() {
+	screen_state = .Editor
+	editor_testing = false
+	current_track = CUSTOM_TRACK
+	level_sanitize(current_level)
+	ed_sel = 0 if current_level.piece_count > 0 else -1
+	ed_param = 0
+	ed_tool = .Select
+	ed_drag = .None
+	ed_naming = false
+	ed_confirm = false
+	ed_help_open = false
+	ed_hover_obj = -1
+	ed_rebuild()
+	ed_hist_reset()
+	ed_yaw = 0.0
+	ed_dist = 200.0
+	ed_tgt = rl.Vector3{}
+	ed_focus(true)
+	ed_apply_cam()
+	ed_fr_scroll = 0.0
+	ed_fr_scroll_goal = 0.0
+	ed_fr_sel_seen = -999
+	ed_ignore_t = 0.25
+	for i in 0 ..< MAX_PARTICLES do particles[i].life = 0.0
+}
+
+editor_update :: proc(dt: f32) {
+	ed_ignore_t -= dt
+	ed_mouse = ed_fake_m if ed_fake_mouse else rl.GetMousePosition()
+	ed_want_cursor = rl.MOUSE_CURSOR_DEFAULT
+	if loaded_track != CUSTOM_TRACK do ed_rebuild()
+	if ed_drag != .Orbit && ed_drag != .Pan do ed_cam_step(dt)
+	else do ed_apply_cam()
+	ed_on_ui = ed_mouse_on_ui() && ed_drag == .None
+	ed_click_used = false
+	ed_pass_draw = false
+	ed_ui()
+	if ed_naming {
+		ed_name_input()
+	} else if ed_confirm {
+		if ed_kp(rl.KEY_ENTER) || ed_kp(rl.KEY_KP_ENTER) { if ed_save() do ed_do_quit() }
+		else if ed_kp(rl.KEY_N) do ed_do_quit()
+		else if ed_kp(rl.KEY_ESCAPE) do ed_confirm = false
+	} else if ed_help_open {
+		if ed_kp(rl.KEY_F1) || ed_kp(rl.KEY_ESCAPE) do ed_help_open = false
+	} else {
+		ed_keys_input()
+	}
+	if screen_state != .Editor do return
+	if !ed_confirm && !ed_help_open && !ed_naming {
+		ed_mouse_3d()
+	} else {
+		ed_hover_obj = -1
+		ed_pick_ok = false
+		ed_hover_piece = -3
+	}
+	if ed_dirty && ed_drag != .Obj && (ed_drag != .Param || rl.GetTime() - ed_built_time > 0.12) {
+		ed_rebuild()
+	}
+	if ed_want_cursor != ed_cursor {
+		rl.SetMouseCursor(ed_want_cursor)
+		ed_cursor = ed_want_cursor
+	}
+}
+
+ed_highlight :: proc(s0_in: f32, s1_in: f32, c: rl.Color, strong: bool, lift: f32) {
+	mx := f32(track_state.sample_count - 2)
+	s0 := clamp_f32(s0_in, 0.0, mx)
+	s1 := clamp_f32(s1_in, 0.0, mx)
+	if s1 - s0 < 0.5 {
+		hw := half_width(s0) + 0.4
+		h := track_height(s0)
+		rl.DrawCylinder(track_position(s0, -hw, h), 0.3, 0.3, 6.0, 6, c)
+		rl.DrawCylinder(track_position(s0, hw, h), 0.3, 0.3, 6.0, 6, c)
+		rl.DrawCylinderEx(track_position(s0, -hw, h + 6.0), track_position(s0, hw, h + 6.0), 0.3, 0.3, 6, c)
+		if strong {
+			quad_3d(track_position_ground(s0 - 1.0, -hw, lift), track_position_ground(s0 - 1.0, hw, lift),
+				track_position_ground(s0 + 1.0, hw, lift), track_position_ground(s0 + 1.0, -hw, lift), c)
+		}
+		return
+	}
+	step := fmax_f32(1.0, (s1 - s0) / 400.0)
+	fill := c
+	fill.a = 46 if strong else 26
+	s := s0
+	for s < s1 - 0.01 {
+		e := fmin_f32(s + step, s1)
+		h0 := half_width(s)
+		h1 := half_width(e)
+		for side := -1; side <= 1; side += 2 {
+			a0 := f32(side) * (h0 - 0.2)
+			a1 := f32(side) * (h0 + 0.5)
+			b0 := f32(side) * (h1 - 0.2)
+			b1 := f32(side) * (h1 + 0.5)
+			quad_3d(track_position_ground(s, a0, lift), track_position_ground(s, a1, lift),
+				track_position_ground(e, b1, lift), track_position_ground(e, b0, lift), c)
+		}
+		quad_3d(track_position_ground(s, -h0, lift * 0.8), track_position_ground(s, h0, lift * 0.8),
+			track_position_ground(e, h1, lift * 0.8), track_position_ground(e, -h1, lift * 0.8), fill)
+		s += step
+	}
+	if strong {
+		g0 := rl.Color{80, 255, 140, 255}
+		g1 := rl.Color{255, 80, 90, 255}
+		hw0 := half_width(s0) + 0.6
+		hw1 := half_width(s1) + 0.6
+		for side := -1; side <= 1; side += 2 {
+			rl.DrawCylinder(track_position(s0, f32(side) * hw0, track_height(s0)), 0.28, 0.28, 4.5, 6, g0)
+			rl.DrawCylinder(track_position(s1, f32(side) * hw1, track_height(s1)), 0.28, 0.28, 4.5, 6, g1)
+		}
+	}
+}
+
+ed_draw_3d :: proc() {
+	rl.rlDisableBackfaceCulling()
+	lift := 0.06 + ed_dist * 0.0012
+	for i in 0 ..= current_level.piece_count {
+		s := ed_starts[i]
+		if s > f32(track_state.sample_count - 2) do break
+		hw := half_width(s)
+		rl.DrawLine3D(track_position_ground(s, -hw, lift), track_position_ground(s, hw, lift), rl.Color{255, 255, 255, 140})
+	}
+	for i in 0 ..< current_level.piece_count {
+		if current_level.pieces[i].kind != .Respawn do continue
+		s := ed_starts[i]
+		if s > f32(track_state.sample_count - 2) do continue
+		b := track_position(s, -half_width(s) - 1.0, track_height(s))
+		rl.DrawCylinder(b, 0.15, 0.15, 5.0, 5, rl.Color{230, 230, 240, 255})
+		t := rl.vector3_add(b, v3(0, 5, 0))
+		t2 := rl.vector3_add(b, v3(0, 3.6, 0))
+		f := rl.vector3_add(rl.vector3_add(b, v3(0, 4.3, 0)), rl.vector3_scale(track_direction(sample_at(s).psi), 2.0))
+		rl.DrawTriangle3D(t, t2, f, ed_piece_color(.Respawn))
+	}
+	if ed_hover_piece >= -1 && ed_hover_piece != ed_sel && ed_drag == .None {
+		ed_highlight(ed_s0(ed_hover_piece), ed_s1(ed_hover_piece), rl.Color{255, 255, 255, 150}, false, lift)
+	}
+	ed_highlight(ed_s0(ed_sel), ed_s1(ed_sel), ED_SELC, true, lift * 1.2)
+
+	ho := ed_drag_obj if ed_drag == .Obj else ed_hover_obj
+	if ho >= 0 && ho < current_level.object_count {
+		o := &current_level.objects[ho]
+		r := o.radius + 0.8 if o.kind == .Rock else f32(2.6)
+		p := ed_obj_pos(o, 0.05)
+		rl.DrawCylinderWires(p, r, r, 0.3, 18, ED_SELC)
+		rl.DrawCylinderWires(p, r + 0.15, r + 0.15, 0.3, 18, ED_SELC)
+	}
+	if ed_tool != .Select && ed_pick_ok && ed_hover_obj < 0 && ed_drag == .None {
+		k := ed_piece_at_s(ed_pick_s)
+		ok := k >= 0 && track_state.samples[int(ed_pick_s)].kind != .Void
+		hw := half_width(ed_pick_s) - 0.6
+		x := clamp_f32(ed_pick_x, -hw, hw)
+		c := ed_obj_color(Level_Object_Kind(int(ed_tool) - 1)) if ok else rl.Color{255, 60, 60, 255}
+		c.a = 150
+		b := track_position_ground(ed_pick_s, x, 0.05)
+		if ed_tool == .Pad {
+			quad_3d(track_position_ground(ed_pick_s - 3.0, x - 1.6, lift), track_position_ground(ed_pick_s - 3.0, x + 1.6, lift),
+				track_position_ground(ed_pick_s + 3.0, x + 1.6, lift), track_position_ground(ed_pick_s + 3.0, x - 1.6, lift), c)
+		} else if ed_tool == .Rock {
+			rl.DrawCylinder(b, 0.55, 1.1, 1.4, 7, c)
+		} else {
+			rl.DrawCylinder(b, 0.3, 0.4, 1.5, 6, c)
+			rl.DrawCylinder(rl.vector3_add(b, v3(0, 1.2, 0)), 0.0, 2.6, 6.0, 8, c)
+		}
+		rl.DrawCylinderWires(b, 2.2, 2.2, 0.1, 16, c)
+	}
+}
+
+ed_draw_pins :: proc() {
+	ho := ed_drag_obj if ed_drag == .Obj else ed_hover_obj
+	for i in 0 ..< current_level.object_count {
+		o := &current_level.objects[i]
+		if o.piece < 0 || o.piece >= current_level.piece_count do continue
+		sp, w, ok := ed_to_screen(ed_obj_pos(o, f32(0.8) if o.kind == .Tree else f32(0.4)))
+		if !ok || w > 900.0 do continue
+		h := i == ho
+		r := f32(8.0) if h else f32(5.0)
+		rl.DrawCircleV(sp, r + 2.0, rl.Color{10, 14, 26, 200})
+		rl.DrawCircleV(sp, r, ed_obj_color(o.kind))
+		if h {
+			rl.DrawCircleLinesV(sp, r + 6.0, ED_SELC)
+			rl.DrawCircleLinesV(sp, r + 7.0, ED_SELC)
+			t := frame_format("Rocher  {:.1} m  (molette : taille)", o.radius) if o.kind == .Rock else frame_format("{}  (glisser : déplacer, clic droit : supprimer)", LEVEL_OBJECT_NAMES[o.kind])
+			tw := measure_text_f(t, 14)
+			b := rl.Rectangle{sp.x - f32(tw) / 2.0 - 8.0, sp.y - r - 34.0, f32(tw) + 16.0, 22.0}
+			ed_rect(b, 6.0, rl.Color{10, 14, 26, 220})
+			draw_text_f(t, i32(b.x) + 8, i32(b.y) + 4, 14, rl.WHITE)
+		}
+	}
+	if ed_tool != .Select && ed_pick_ok && ed_hover_obj < 0 && ed_drag == .None && !ed_on_ui {
+		sp, _, ok_scr := ed_to_screen(track_position_ground(ed_pick_s, ed_pick_x, 0.2))
+		if ok_scr {
+			k := ed_piece_at_s(ed_pick_s)
+			ok := k >= 0 && track_state.samples[int(ed_pick_s)].kind != .Void
+			c := ed_obj_color(Level_Object_Kind(int(ed_tool) - 1)) if ok else rl.Color{255, 70, 70, 255}
+			rl.DrawCircleLinesV(sp, 10.0, c)
+			rl.DrawCircleLinesV(sp, 11.0, c)
+			t := frame_format("+ {}", LEVEL_OBJECT_NAMES[Level_Object_Kind(int(ed_tool) - 1)]) if ok else ("pas sur le départ / l'arrivée" if k < 0 else "pas au-dessus du vide")
+			draw_text_f(t, i32(sp.x) + 16, i32(sp.y) - 8, 16, rl.Color{10, 14, 26, 255})
+			draw_text_f(t, i32(sp.x) + 15, i32(sp.y) - 9, 16, c)
+		}
+	}
+}
+
+editor_draw :: proc() {
+	w := rl.GetScreenWidth()
+	hh := rl.GetScreenHeight()
+	if w != 0 && hh != 0 do ed_apply_cam()
+	fd := current_theme().fog_density * 0.35
+	rl.SetShaderValue(fog_shader, loc_fog_density, &fd, rl.SHADER_UNIFORM_FLOAT)
+	rl.SetShaderValue(fog_shader, loc_view_pos, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
+	rl.ClearBackground(current_theme().fog)
+	draw_sky()
+	rl.BeginMode3D(game_camera)
+	if track_state.loaded {
+		sv := fmax_f32(0.0, ed_nearest_s(ed_tgt) - 260.0)
+		draw_world(sv, nil, false, false, 0.0)
+		ed_draw_3d()
+	}
+	rl.EndMode3D()
+	if track_state.loaded do ed_draw_pins()
+	pd := ed_pass_draw
+	ed_pass_draw = true
+	ed_ui()
+	ed_pass_draw = pd
+}
+
+editor_start_test :: proc(from_selection: bool) {
+	if ed_naming do ed_name_end(true)
+	if ed_dirty || loaded_track != CUSTOM_TRACK do ed_rebuild()
+	msg_buf: [160]u8
+	valid, msg := level_validate(current_level, msg_buf[:])
+	if !valid && current_level.piece_count == 0 {
+		set_status(msg if len(msg) > 0 else "Niveau vide")
+		return
+	}
+	fd := current_theme().fog_density
+	rl.SetShaderValue(fog_shader, loc_fog_density, &fd, rl.SHADER_UNIFORM_FLOAT)
+	if ed_cursor != rl.MOUSE_CURSOR_DEFAULT {
+		rl.SetMouseCursor(rl.MOUSE_CURSOR_DEFAULT)
+		ed_cursor = rl.MOUSE_CURSOR_DEFAULT
+	}
+	ed_drag = .None
+	ed_confirm = false
+	ed_help_open = false
+	editor_testing = true
+	current_track = CUSTOM_TRACK
+	if !from_selection || ed_sel < 0 { reset_run(true); return }
+	reset_run(false)
+	s := ed_starts[ed_sel]
+	v := f32(30.0)
+	kind := current_level.pieces[ed_sel].kind
+	for i := ed_sel; i >= 0; i -= 1 {
+		if current_level.pieces[i].kind == .Respawn {
+			v = current_level.pieces[i].params[0]
+			break
+		}
+	}
+	if kind == .Respawn do s += 2.0
+	if kind == .Jump || kind == .Gap do s -= 40.0
+	for s > track_state.start_s && track_state.samples[int(s)].kind == .Void do s -= 1.0
+	if s < track_state.start_s do s = track_state.start_s
+	player_state.s = s
+	player_state.prev_s = s
+	player_state.x = 0.0
+	player_state.v = v
+	player_state.y = track_height(s)
+	sm := sample_at(s)
+	player_state.vy = -math.sin(sm.theta) * v
+	player_state.pitch = -sm.theta
+	player_state.last_safe_s = s
+	checkpoint_index = 0
+	for checkpoint_index < CHECKPOINT_COUNT && track_state.checkpoints[checkpoint_index] <= s do checkpoint_index += 1
+	reset_snow()
+	camera_snap_requested = true
+}
+
+editor_return_from_test :: proc() {
+	editor_testing = false
+	screen_state = .Editor
+	current_track = CUSTOM_TRACK
+	if loaded_track != CUSTOM_TRACK do ed_rebuild()
+	for i in 0 ..< MAX_PARTICLES do particles[i].life = 0.0
+	for i in 0 ..< MAX_POPUPS do popups[i].life = 0.0
+	screen_flash = 0.0
+	screen_shake = 0.0
+	player_state.fall_t = 0.0
+	ed_drag = .None
+	ed_rep_id = 0
+	ed_ignore_t = 0.3
+	ed_apply_cam()
+}
+
+// ---------------------------------------------------------------- Headless Debug Shots
+ed_debug_frame :: proc(file_path: string) {
+	reset_frame_arena()
+	dt := f32(1.0 / 60.0)
+	status_timer -= dt
+	editor_update(dt)
+	rl.BeginDrawing()
+	editor_draw()
+	if len(file_path) > 0 {
+		rl.rlDrawRenderBatchActive()
+		im := rl.LoadImageFromScreen()
+		_ = rl.ExportImage(im, to_cstring(file_path))
+		rl.UnloadImage(im)
+	}
+	rl.EndDrawing()
+}
+
+ed_debug_aim :: proc(s: f32, x: f32) -> bool {
+	sp, _, ok := ed_to_screen(track_position_ground(s, x, 0.0))
+	if !ok do return false
+	ed_fake_m = sp
+	return true
+}
+
+ed_debug_shot :: proc(dir: string, counter: ^int, name: string, frames: int) {
+	for _ in 0 ..< frames do ed_debug_frame("")
+	counter^ += 1
+	path_buf: [600]u8
+	out, _ := format.to_buffer(path_buf[:], "{}/{:02}_{}.png", dir, counter^, name)
+	ed_debug_frame(out)
+}
+
+editor_debug_shots :: proc(dir: string) {
+	n := 0
+	ed_fake_mouse = true
+	ed_fake_m = rl.Vector2{f32(rl.GetScreenWidth()) * 0.5, 3.0}
+	level_new(current_level)
+	set_current_level_path("")
+	editor_open()
+	ed_debug_shot(dir, &n, "ouverture", 50)
+	ed_select(2, true); ed_debug_shot(dir, &n, "selection_piece3", 50)
+	ed_preset(0); ed_debug_shot(dir, &n, "saut_complet", 50)
+	format.println("[edshot] apres saut complet : {} pieces, sel {}, modifie {}", current_level.piece_count, ed_sel, 1 if ed_modified() else 0)
+	ed_add(.Rollers); ed_param = 2
+	for _ in 0 ..< 5 do ed_step_param(2, 1)
+	ed_debug_shot(dir, &n, "bosses_amplitude", 40)
+	h0 := ed_hist_pos; amp := current_level.pieces[ed_sel].params[2]
+	ed_undo(); ed_debug_shot(dir, &n, "annuler", 30)
+	format.println("[edshot] amplitude {:.0} -> annuler -> {:.0} (historique {} -> {})", amp, current_level.pieces[ed_sel].params[2], h0, ed_hist_pos)
+	ed_redo(); ed_debug_shot(dir, &n, "retablir", 30)
+	format.println("[edshot] retablir -> {:.0}", current_level.pieces[ed_sel].params[2])
+	ed_select(0, true); ed_debug_shot(dir, &n, "piece1", 50)
+	nob0 := current_level.object_count
+	s0 := ed_starts[0]
+	ed_tool = .Rock
+	for i in 0 ..< 3 {
+		if ed_debug_aim(s0 + 60.0 + f32(i) * 30.0, f32(i - 1) * 6.0) {
+			ed_debug_frame("")
+			if ed_pick_ok do ed_place_obj(.Rock, ed_pick_s, ed_pick_x)
+		}
+	}
+	ed_tool = .Tree
+	if ed_debug_aim(s0 + 140.0, 7.0) {
+		ed_debug_frame("")
+		if ed_pick_ok do ed_place_obj(.Tree, ed_pick_s, ed_pick_x)
+	}
+	ed_tool = .Pad
+	_ = ed_debug_aim(s0 + 40.0, 3.0); ed_debug_shot(dir, &n, "objets_apercu_boost", 5)
+	format.println("[edshot] objets : {} -> {} (pick {} s={:.1} x={:.1})", nob0, current_level.object_count, 1 if ed_pick_ok else 0, ed_pick_s, ed_pick_x)
+	ed_tool = .Select
+	_ = ed_debug_aim(s0 + 90.0, 0.0); ed_debug_shot(dir, &n, "survol_rocher", 5)
+	format.println("[edshot] objet survole : {}", ed_hover_obj)
+	ed_fake_m = rl.Vector2{f32(rl.GetScreenWidth()) * 0.5, 3.0}
+	current_level.theme = .Neon; current_level.floating = true; ed_commit(0); ed_debug_shot(dir, &n, "neon_suspendu", 40)
+	current_level.theme = .Canyon; current_level.floating = false; ed_commit(0)
+	ed_select(-1, true); ed_debug_shot(dir, &n, "depart_canyon", 50)
+	current_level.theme = .Sky; current_level.floating = true; ed_commit(0)
+	for i in 0 ..< 14 do ed_preset(i % 5)
+	ed_debug_shot(dir, &n, "long_niveau_ciel", 60)
+	ed_name_start()
+	current_level.name_length = copy_into_buffer(current_level.name[:], "Descente de l'été à Noël")
+	ed_debug_shot(dir, &n, "renommer", 10)
+	ed_name_end(true)
+	ed_help_open = true; ed_debug_shot(dir, &n, "aide_F1", 5); ed_help_open = false
+	ed_confirm = true; ed_debug_shot(dir, &n, "confirmer_quitter", 5); ed_confirm = false
+	set_status("Exemple de message d'état"); ed_debug_shot(dir, &n, "message", 5)
+	ed_select(5, true); ed_debug_shot(dir, &n, "avant_test", 40)
+	editor_start_test(true)
+	format.println("[edshot] test : state {} (RUN={}) editorTesting {} P.s {:.1} debut piece {:.1} v {:.1}", int(screen_state), int(Screen_State.Run), 1 if editor_testing else 0, player_state.s, ed_starts[5], player_state.v)
+	editor_return_from_test(); ed_debug_shot(dir, &n, "retour_test", 3)
+	format.println("[edshot] retour : state {} sel {} historique {}/{}", int(screen_state), ed_sel, ed_hist_pos, ed_hist_count)
+	ok := ed_save()
+	format.println("[edshot] enregistrement {} -> {} (modifie {})", 1 if ok else 0, current_level_path_string(), 1 if ed_modified() else 0)
+	ed_debug_shot(dir, &n, "enregistre", 5)
+	rl.SetWindowSize(1920, 1080); ed_debug_shot(dir, &n, "grand_1920", 30)
+	rl.SetWindowSize(1024, 640); ed_debug_shot(dir, &n, "petit_1024", 30)
+	rl.SetWindowSize(1280, 720); ed_debug_shot(dir, &n, "fin_1280", 30)
+	ed_fake_mouse = false
+}
