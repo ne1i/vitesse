@@ -15,14 +15,16 @@ Asset_Format :: enum u8 {
 	Png,
 	Ttf,
 	Obj,
-	C_Header,
+	Skin,
 }
 
 Asset_Id :: enum i32 {
 	Icon_Png = 0,
 	Street_Font_Ttf,
 	Rider_Atlas_Png,
-	Rider_Model_H,
+	Obj_Rider,
+	Skin_Rider,
+	Obj_Board,
 	Obj_Rock_Arch,
 	Obj_Festival_Arch,
 	Obj_Boost_Ring,
@@ -44,7 +46,11 @@ RAW_STREET_FONT_TTF   :: #load("../../assets/street_font.ttf")
 @(private)
 RAW_RIDER_ATLAS_PNG   :: #load("../../assets/rider_atlas.png")
 @(private)
-RAW_RIDER_MODEL_H     :: #load("../../rider_model.h")
+RAW_OBJ_RIDER         :: #load("../../assets/models/rider.obj")
+@(private)
+RAW_SKIN_RIDER        :: #load("../../assets/models/rider.skin")
+@(private)
+RAW_OBJ_BOARD         :: #load("../../assets/models/board.obj")
 @(private)
 RAW_OBJ_ROCK_ARCH     :: #load("../../assets/models/rock_arch.obj")
 @(private)
@@ -60,16 +66,18 @@ RAW_OBJ_PINE          :: #load("../../assets/models/pine.obj")
 
 asset_entry :: proc "contextless" (id: Asset_Id) -> Asset_Entry {
 	switch id {
-	case .Icon_Png:          return {"assets/icon.png",                 .Png,      RAW_ICON_PNG}
-	case .Street_Font_Ttf:   return {"assets/street_font.ttf",          .Ttf,      RAW_STREET_FONT_TTF}
-	case .Rider_Atlas_Png:   return {"assets/rider_atlas.png",          .Png,      RAW_RIDER_ATLAS_PNG}
-	case .Rider_Model_H:     return {"rider_model.h",                   .C_Header, RAW_RIDER_MODEL_H}
-	case .Obj_Rock_Arch:     return {"assets/models/rock_arch.obj",     .Obj,      RAW_OBJ_ROCK_ARCH}
-	case .Obj_Festival_Arch: return {"assets/models/festival_arch.obj", .Obj,      RAW_OBJ_FESTIVAL_ARCH}
-	case .Obj_Boost_Ring:    return {"assets/models/boost_ring.obj",    .Obj,      RAW_OBJ_BOOST_RING}
-	case .Obj_Chalet:        return {"assets/models/chalet.obj",        .Obj,      RAW_OBJ_CHALET}
-	case .Obj_Lift_Cabin:    return {"assets/models/lift_cabin.obj",    .Obj,      RAW_OBJ_LIFT_CABIN}
-	case .Obj_Pine:          return {"assets/models/pine.obj",          .Obj,      RAW_OBJ_PINE}
+	case .Icon_Png:          return {"assets/icon.png",                 .Png,  RAW_ICON_PNG}
+	case .Street_Font_Ttf:   return {"assets/street_font.ttf",          .Ttf,  RAW_STREET_FONT_TTF}
+	case .Rider_Atlas_Png:   return {"assets/rider_atlas.png",          .Png,  RAW_RIDER_ATLAS_PNG}
+	case .Obj_Rider:         return {"assets/models/rider.obj",         .Obj,  RAW_OBJ_RIDER}
+	case .Skin_Rider:        return {"assets/models/rider.skin",        .Skin, RAW_SKIN_RIDER}
+	case .Obj_Board:         return {"assets/models/board.obj",         .Obj,  RAW_OBJ_BOARD}
+	case .Obj_Rock_Arch:     return {"assets/models/rock_arch.obj",     .Obj,  RAW_OBJ_ROCK_ARCH}
+	case .Obj_Festival_Arch: return {"assets/models/festival_arch.obj", .Obj,  RAW_OBJ_FESTIVAL_ARCH}
+	case .Obj_Boost_Ring:    return {"assets/models/boost_ring.obj",    .Obj,  RAW_OBJ_BOOST_RING}
+	case .Obj_Chalet:        return {"assets/models/chalet.obj",        .Obj,  RAW_OBJ_CHALET}
+	case .Obj_Lift_Cabin:    return {"assets/models/lift_cabin.obj",    .Obj,  RAW_OBJ_LIFT_CABIN}
+	case .Obj_Pine:          return {"assets/models/pine.obj",          .Obj,  RAW_OBJ_PINE}
 	}
 	return {}
 }

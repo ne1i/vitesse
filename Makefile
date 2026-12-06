@@ -4,7 +4,7 @@ ELF_INTERPRETER ?= $(or $(VITESSE_ELF_INTERPRETER),$(if $(NIX_CC),$(shell cat "$
 RAYLIB_LIB ?= $(or $(VITESSE_RAYLIB_LIB),$(shell pkg-config --variable=libdir raylib 2>/dev/null))
 
 BUILD_DEFINES = -D ELF_INTERPRETER="$(ELF_INTERPRETER)" -D RAYLIB_LIB="$(RAYLIB_LIB)"
-SOURCES = build.fm $(wildcard src/raylib/*.fm) $(wildcard src/game/*.fm) rider_model.h $(wildcard assets/*) $(wildcard assets/models/*.obj)
+SOURCES = build.fm $(wildcard src/raylib/*.fm) $(wildcard src/game/*.fm) $(wildcard assets/*) $(wildcard assets/models/*)
 
 vitesse: $(SOURCES)
 	@mkdir -p build

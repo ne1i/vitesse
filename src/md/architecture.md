@@ -37,12 +37,16 @@ Le projet exploite directement les forces de Formula et de sa bibliothèque stan
 L'animation visuelle utilise une horloge quantifiée à 12 images par seconde (`STOP_MOTION_FPS`) indépendante de la simulation physique (240 Hz) et de la caméra :
 
 - Le personnage quantifie sa pose IK (`crouch`, `squash`, `air_k`, `tuck_k`, `boost_k`, `grab_blend`, `steer`, `spin`, `flip`, temps de flottement), amplifie le tassement/étirement sur les sauts et réceptions, et applique un micro-tremblement déterministe par image stop-motion.
-## Pipeline d'assets `.rodata`, rendu cel-shading et Mont Vitesse SSX
+## Pipeline d'assets `.rodata`, personnage skinné, simulation textile et physique unifiée
 
-- **Registre d'assets `.rodata` en formats standards** (`src/game/assets.fm`) : tous les assets résident en formats standards dans `assets/` — maillages Wavefront `.obj` générés en Formula pur (`tools/gen_assets.fm` -> `assets/models/*.obj` : arche rocheuse, portique festival, anneau turbine, chalet, télécabine, sapin), police TrueType (`assets/street_font.ttf`, `Rubik-BlackItalic`), atlas pixel-art (`assets/rider_atlas.png`, `rider_model.h` via `tools/rider_blender.py`) et icône (`assets/icon.png`). Chaque fichier est embarqué directement dans `.rodata` à la compilation via `#load` et chargé par un parseur `.obj` natif avec normales lissées (`vn`) et couleurs perceptuelles OKLCH.
-- **Shaders procéduraux lissés façon Lethal League Blaze / Jet Set Radio** (`FOG_FS` dans `app.fm`, `rider_shader` dans `rider.fm`, `PARTICLE_FS` dans `effects.fm`) : normales analytiques lissées par sommet (`mesh_builder_quad_smooth`), bruit FBM apériodique à déformation de domaine (aucune répétition), cel-shading doux avec trame halftone atténuée par la distance, tone-mapping doux des hautes lumières et gradients perceptuels OKLab par sommet. Les particules `#soa` utilisent un shader dédié (`draw_particles_3d`) produisant des traînées d'étincelles lumineuses alignées sur la vitesse et des nuages de neige cerclés à l'encre.
-- **Interface street/grunge** (`hud.fm`, `mountain.fm`) : police `Rubik-BlackItalic` chargée depuis `.rodata`, panneaux parallélogrammes inclinés (`draw_skew_panel`) avec ombres franches à l'encre, jauges segmentées en diagonale et bannières de combo inclinées.
-- **Animation stop-motion 10 i/s et Mont Vitesse SSX** (`rider.fm`, `mountain.fm`) : poses du squelette (carving, Powerslide/Backslide à 68° sur `Ctrl`, Darkslide inversé d'un demi-tour sur `E`, grabs, écharpe 6 segments) cadencées à 10 i/s sur caméra fluide 60 i/s (`F2`). Vallée alpine de 920×2160 m avec superpipe canyon, falaises étagées, sky-rails à capture directe, chaînes de 3 anneaux sur parabole balistique exacte, inclinaison de planche alignée au tangage et au dévers, palette `#run` OKLCH, `Ride_Stance` (`union #no_nil`) et `std:random` `Xoshiro256++`.
+- **Registre d'assets `.rodata` sans fichier `.h` ni Python** (`src/game/assets.fm`, `tools/gen_assets.fm`) : tous les assets résident en formats standards sous `assets/` et sont générés par le programme Formula pur `tools/gen_assets.fm` (`make assets`) :
+  - Personnage continu soudé (`assets/models/rider.obj`, `assets/models/rider.skin` pour les 18 os et poids de skinning), planche double spatule (`assets/models/board.obj`) et atlas PNG (`assets/rider_atlas.png`).
+  - Décors sculptés (`assets/models/{rock_arch,festival_arch,boost_ring,chalet,lift_cabin,pine}.obj`), police (`assets/street_font.ttf`) et icône (`assets/icon.png`).
+  - Chaque fichier est embarqué dans `.rodata` par `#load` à la compilation.
+- **Skinning par quaternions duaux (DQS) et écharpe en simulation textile PBD/Verlet** (`src/game/rider.fm`) : le corps continu soudé est animé par un squelette hiérarchique de 18 os avec IK analytique 2 os (bottes verrouillées sur les fixations de la planche) et skinning par quaternions duaux, éliminant les coutures et l'interpénétration aux articulations. L'écharpe est un ruban maillé de 12×3 particules simulé en espace monde par contraintes PBD/Verlet (structure, cisaillement, flexion, traînée aérodynamique, collision contre les capsules du torse/tête et contre le sol, garde de téléportation).
+- **Physique monde ouvert unifiée et surface triangulaire exacte** (`src/game/mountain.fm`, `src/game/player.fm`, `src/game/types.fm`) : les constantes de glisse (traînée, boost, virage, drift, impulsion d'ollie `+7.5 m/s` ajoutée à la composante verticale de pente, contrôle d'assiette en l'air `Z`/`S`, notation d'atterrissage) sont partagées entre les pistes et Mont Vitesse. En monde ouvert, la hauteur et la normale du sol sont interpolées par coordonnées barycentriques sur le triangle exact du maillage GPU (`mountain_surface_height`), garantissant l'absence d'enfoncement dans le terrain.
+- **Interface sobre** (`src/game/hud.fm`, `src/game/mountain.fm`) : typographie lisible avec ombre portée simple, barres plates et minicarte sobre sans bordures néon ni cadres inclinés décoratifs.
+- **Shaders procéduraux lissés** (`FOG_FS` dans `app.fm`, `rider_shader` dans `rider.fm`, `PARTICLE_FS` dans `effects.fm`) : normales analytiques lissées par sommet, bruit FBM apériodique à déformation de domaine, ombrage cel doux et particules `#soa` dédiées.
 
 ## Construction et exécutables
 
@@ -55,7 +59,7 @@ L'animation visuelle utilise une horloge quantifiée à 12 images par seconde (`
 ## Compatibilité des données et formats
 
 - Les formats `.vniv` (niveaux texte), `.vrep` (replays binaires compressés via `CompressData`/`DecompressData` de Raylib) et `.sav` (records et fantômes) conservent exactement leurs octets, empreintes et sémantiques existants.
-- `rider_model.h` et `assets/rider_atlas.png` restent inchangés et sont embarqués au moment de la compilation par `#load`.
+- Les maillages Wavefront `.obj`, poids `.skin` et atlas PNG dans `assets/` sont régénérés de façon déterministe par `make assets` (`formula run tools/gen_assets.fm`).
 
 ## Gestion de la mémoire
 
@@ -66,4 +70,4 @@ L'animation visuelle utilise une horloge quantifiée à 12 images par seconde (`
 ## Alternatives refusées
 
 - **Réutiliser le générateur Raylib 5.5 JSON** : refusé, car Nixpkgs fournit Raylib 6.2 dont la disposition de `Mesh`, `Model` (`ModelSkeleton`) et la signature de `DrawCircleGradient` diffèrent de 5.5. Une liaison vérifiée contre les en-têtes 6.2 élimine tout décalage ABI.
-- **Convertir `rider_model.h` à la main en `.fm`** : refusé, car `AGENTS.md` interdit d'éditer ce fichier généré par Blender. Embarquer `rider_model.h` via `#load` et le parser nativement au lancement garantit une source unique de vérité.
+- **Conserver `rider_model.h` (en-tête C généré par script Python/Blender)** : refusé, car les 11 morceaux rigides créaient des coutures et des interpénétrations aux articulations, et un en-tête C n'a pas sa place dans un projet Formula pur. `tools/gen_assets.fm` produit des formats standards (`.obj`, `.skin`, `.png`) pour un maillage continu skinné par quaternions duaux.

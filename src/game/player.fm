@@ -358,9 +358,9 @@ step_player :: proc(p: ^Player, input: Input, dt: f32) {
 	} else {
 		p.darkslide_t = 0.0
 	}
-	max_turn := lerp_f32(1.9, 1.15, sp01)
-	if p.tuck do max_turn *= 0.65
-	if p.drift do max_turn *= 1.7
+	max_turn := lerp_f32(PHYS_TURN_LOW, PHYS_TURN_HIGH, sp01)
+	if p.tuck do max_turn *= PHYS_TUCK_TURN
+	if p.drift do max_turn *= PHYS_DRIFT_TURN
 	max_turn *= 1.0 - 0.6 * p.wobble
 	boost_on := input.boost && p.meter > 0.0
 	p.boosting = boost_on
@@ -412,14 +412,14 @@ step_player :: proc(p: ^Player, input: Input, dt: f32) {
 	}
 
 	if !p.air {
-		if p.darkslide do max_turn *= 0.68
+		if p.darkslide do max_turn *= PHYS_DARK_TURN
 		turn := p.steer * max_turn
 		p.a += turn * dt
-		drag := f32(0.0009) if p.tuck else f32(0.0016)
-		acc := GRAVITY * math.sin(th) * math.cos(p.a) - drag * p.v * p.v - 0.5
-		acc -= fabs_f32(turn) * p.v * 0.042
+		drag := PHYS_DRAG_TUCK if p.tuck else PHYS_DRAG_NORMAL
+		acc := GRAVITY * math.sin(th) * math.cos(p.a) - drag * p.v * p.v - PHYS_BASE_FRICTION
+		acc -= fabs_f32(turn) * p.v * PHYS_TURN_SCRUB
 		if p.drift {
-			acc -= p.v * 0.08
+			acc -= p.v * PHYS_DRIFT_BRAKE
 			dir := 1 if p.steer > 0.0 else -1
 			if dir != p.drift_dir {
 				p.drift_dir = dir
@@ -440,7 +440,7 @@ step_player :: proc(p: ^Player, input: Input, dt: f32) {
 		} else if edge > -2.5 {
 			acc -= p.v * 0.10
 		}
-		if boost_on do acc += 30.0
+		if boost_on do acc += PHYS_BOOST_ACCEL
 		p.v += acc * dt
 		if p.v < 3.0 do p.v = 3.0
 		vh := p.v * math.cos(th)
@@ -456,7 +456,7 @@ step_player :: proc(p: ^Player, input: Input, dt: f32) {
 			p.air = true
 			p.air_time = 0.0
 			p.vh = vh * 0.97
-			p.vy = vy_prev + 7.5
+			p.vy = vy_prev + PHYS_OLLIE_VY
 			p.y += p.vy * dt
 			p.pitch = -th
 			p.z_lock = true
@@ -502,21 +502,21 @@ step_player :: proc(p: ^Player, input: Input, dt: f32) {
 			z_up := input.up && !p.z_lock
 			if z_up || input.down do p.pitch_hold += dt
 			else do p.pitch_hold = 0.0
-			prate := 1.9 * fmin_f32(1.0, 0.37 + p.pitch_hold * 2.2)
+			prate := PHYS_AIR_PITCH * fmin_f32(1.0, 0.37 + p.pitch_hold * 2.2)
 			if z_up {
 				p.pitch -= prate * dt
-				g *= 1.7
+				g *= PHYS_AIR_GRAV_UP
 			}
 			if input.down {
 				p.pitch += prate * dt
-				g *= 0.85
+				g *= PHYS_AIR_GRAV_DOWN
 			}
 		}
 		p.vy -= g * dt
-		drag := f32(0.0009) if input.down else f32(0.0016)
+		drag := PHYS_DRAG_TUCK if input.down else PHYS_DRAG_NORMAL
 		p.vh -= drag * p.vh * p.vh * dt * 0.6
-		if boost_on do p.vh += 30.0 * dt
-		turn := p.steer * 0.8 if real else p.steer * max_turn
+		if boost_on do p.vh += PHYS_BOOST_ACCEL * dt
+		turn := p.steer * PHYS_AIR_TURN if real else p.steer * max_turn
 		p.a += turn * dt
 		denom := fmax_f32(0.3, 1.0 - k * p.x)
 		p.dsdt = p.vh * math.cos(p.a) / denom

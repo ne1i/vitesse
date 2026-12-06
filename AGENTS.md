@@ -9,7 +9,7 @@
 - Build : `nix develop --command make` (rapide, sans optimisation) ou `make release` (`--release`). Le script de compilation est `build.fm`. Le binaire portable ne tourne pas directement sous NixOS : utiliser `./vitesse` ou `nix run`.
 - Code : modules Formula dans `src/raylib/` (bindings Raylib 6.2 + rlgl) et `src/game/` (simulation, rendu, éditeur, replays, sauvegarde, audio, mise à jour). Plusieurs agents en parallèle : passer `OUTPUT_NAME` et `--out <dossier>` différents à `formula build build.fm` (pas `make`, qui écrit `./vitesse`).
 - Tests : `make check` (`formula check` sur `src/raylib`, `src/game` et `tests`) et `make test` (format des niveaux, `tests/level_test.fm`). Captures headless : `VITESSE_SHOT=1` (course auto, écrit dans le dossier courant), `VITESSE_RIDERSHOT=<dossier>` (personnage), `VITESSE_EDITORSHOT=<dossier>` (éditeur, Xvfb en 1920x1080), `VITESSE_LEVEL=<fichier.vniv>` (course sur un niveau joueur).
-- Le modèle du rider est généré par `tools/rider_blender.py` (Blender sur la machine `ssh home`) : il produit `rider_model.h` et `assets/rider_atlas.png`. Ne pas éditer ces fichiers à la main ; `src/game/rider.fm` les intègre directement via `#load`.
+- Les assets 3D (`assets/models/*.obj`, `assets/models/rider.skin`) et l'atlas du personnage (`assets/rider_atlas.png`) sont générés en Formula pur par `tools/gen_assets.fm` (`make assets`). Ne pas éditer ces fichiers générés à la main ; `src/game/assets.fm` les intègre dans `.rodata` via `#load`.
 - Répondre en français.
 
 ## Changelog

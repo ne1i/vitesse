@@ -25,14 +25,13 @@ World_Model :: enum i32 {
 	Eq_Block        = 13,
 	Pennant         = 14,
 	Boost_Chevron   = 15,
-	Scarf_Link      = 16,
-	Chalet          = 17,
-	Lift_Pylon      = 18,
-	Lift_Cabin      = 19,
-	Boost_Ring      = 20,
-	Signpost        = 21,
-	Festival_Arch   = 22,
-	Rock_Arch       = 23,
+	Chalet          = 16,
+	Lift_Pylon      = 17,
+	Lift_Cabin      = 18,
+	Boost_Ring      = 19,
+	Signpost        = 20,
+	Festival_Arch   = 21,
+	Rock_Arch       = 22,
 }
 
 world_meshes: [World_Model]rl.Mesh
@@ -379,12 +378,6 @@ build_boost_chevron_mesh :: proc() -> rl.Mesh {
 	return mb_upload(&mb)
 }
 
-build_scarf_link_mesh :: proc() -> rl.Mesh {
-	mb: Mesh_Builder
-	mb_box(&mb, v3(0, -0.02, -0.11), 0.16, 0.045, 0.22, rl.WHITE)
-	return mb_upload(&mb)
-}
-
 build_lift_pylon_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
 	steel := oklch_color(0.46, 0.04, math.Turns(0.68))
@@ -430,7 +423,6 @@ load_world_models :: proc() {
 	world_meshes[.Eq_Block] = build_eq_block_mesh()
 	world_meshes[.Pennant] = build_pennant_mesh()
 	world_meshes[.Boost_Chevron] = build_boost_chevron_mesh()
-	world_meshes[.Scarf_Link] = build_scarf_link_mesh()
 	world_meshes[.Lift_Pylon] = build_lift_pylon_mesh()
 	world_meshes[.Signpost] = build_signpost_mesh()
 

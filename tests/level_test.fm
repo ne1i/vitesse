@@ -611,14 +611,74 @@ test_mountain_and_formula_features :: proc() {
 	check_cond(is_air, "stance Air apres ollie")
 	check_cond(game.mt_world.ring_count >= 30, "chaine d'anneaux balistiques generee")
 
-	// 4. Verify compile-time .rodata asset manifest (standard .obj, .png, .ttf)
+	// 4. Verify compile-time .rodata asset manifest (standard .obj, .skin, .png, .ttf — zero C headers!)
 	check_cond(len(game.asset_bytes(.Street_Font_Ttf)) > 10000, "rodata street_font.ttf")
+	check_cond(len(game.asset_bytes(.Rider_Atlas_Png)) > 50000, "rodata rider_atlas.png")
+	check_cond(len(game.asset_bytes(.Obj_Rider)) > 10000, "rodata rider.obj")
+	check_cond(len(game.asset_bytes(.Skin_Rider)) > 5000, "rodata rider.skin")
+	check_cond(len(game.asset_bytes(.Obj_Board)) > 4000, "rodata board.obj")
 	check_cond(len(game.asset_bytes(.Obj_Rock_Arch)) > 1000, "rodata rock_arch.obj")
 	check_cond(len(game.asset_bytes(.Obj_Festival_Arch)) > 1000, "rodata festival_arch.obj")
 	check_cond(len(game.asset_bytes(.Obj_Boost_Ring)) > 1000, "rodata boost_ring.obj")
 	check_cond(len(game.asset_bytes(.Obj_Chalet)) > 1000, "rodata chalet.obj")
 	check_cond(len(game.asset_bytes(.Obj_Lift_Cabin)) > 1000, "rodata lift_cabin.obj")
 	check_cond(len(game.asset_bytes(.Obj_Pine)) > 1000, "rodata pine.obj")
+
+	// 5. Exact barycentric mesh-triangle height invariant & zero terrain clipping over 300 frames
+	game.mountain_teleport(0)
+	no_clip := true
+	for tick in 0 ..< 300 {
+		inp := game.Input{right = (tick >= 40 && tick < 90), drift = (tick >= 70 && tick < 110), up_pressed = (tick == 120)}
+		game.step_mountain_rider(inp, 1.0 / 60.0)
+		gh := game.mountain_surface_height(game.mt_rider.pos.x, game.mt_rider.pos.z)
+		if game.mt_rider.pos.y < gh - 0.005 do no_clip = false
+	}
+	check_cond(no_clip, "aucun enfoncement sous le maillage terrain sur 300 images")
+
+	// 6. Unified Ollie physics: pressing Space on downhill slope adds PHYS_OLLIE_VY (+7.5 m/s),
+	// never zeroing downhill vy and never launching > 5 m above the slope!
+	game.mountain_teleport(0)
+	for _ in 0 ..< 45 do game.step_mountain_rider(game.Input{}, 1.0 / 60.0)
+	vy_before := game.mt_rider.vel.y
+	game.step_mountain_rider(game.Input{up_pressed = true}, 1.0 / 60.0)
+	dv := game.mt_rider.vel.y - vy_before
+	check_cond(dv > 6.5 && dv < 8.5, "impulsion ollie unifiee (~7.5 m/s sur la pente)")
+	max_above := f32(0.0)
+	for _ in 0 ..< 90 {
+		game.step_mountain_rider(game.Input{}, 1.0 / 60.0)
+		above := game.mt_rider.pos.y - game.mountain_surface_height(game.mt_rider.pos.x, game.mt_rider.pos.z)
+		if above > max_above do max_above = above
+	}
+	check_cond(max_above > 0.4 && max_above < 6.0, "hauteur d'ollie raisonnable (< 6 m)")
+
+	// 7. Stable Verlet cloth scarf solver: finite positions, collision clearance, and teleport guard!
+	cloth: game.Scarf_Cloth
+	anchor := rl.Vector3{0.0, 1.5, 0.0}
+	for step in 0 ..< 120 {
+		anchor.z += 0.6
+		game.step_scarf_cloth(&cloth, anchor, rl.Vector3{1, 0, 0}, rl.Vector3{0, 0.08, -1},
+			rl.Vector3{anchor.x, anchor.y + 0.16, anchor.z},
+			rl.Vector3{anchor.x, anchor.y - 0.40, anchor.z},
+			rl.Vector3{anchor.x, anchor.y - 0.05, anchor.z},
+			0.0, 36.0, f32(step) / 60.0, 1.0 / 60.0)
+	}
+	// Instant 1200 m teleport recovery test
+	anchor = rl.Vector3{500.0, 400.0, 1200.0}
+	game.step_scarf_cloth(&cloth, anchor, rl.Vector3{1, 0, 0}, rl.Vector3{0, 0.08, -1},
+		rl.Vector3{anchor.x, anchor.y + 0.16, anchor.z},
+		rl.Vector3{anchor.x, anchor.y - 0.40, anchor.z},
+		rl.Vector3{anchor.x, anchor.y - 0.05, anchor.z},
+		398.5, 30.0, 2.02, 1.0 / 60.0)
+	cloth_ok := true
+	for i in 0 ..< game.SCARF_VERTS {
+		p := cloth.pos[i]
+		dx, dy, dz := p.x - anchor.x, p.y - anchor.y, p.z - anchor.z
+		d2 := dx * dx + dy * dy + dz * dz
+		if !(d2 >= 0.0 && d2 < 2.25) || p.y < 398.5 {
+			cloth_ok = false
+		}
+	}
+	check_cond(cloth_ok, "simulation textile echarpe stable apres course et teleportation")
 }
 
 main :: proc() -> int {

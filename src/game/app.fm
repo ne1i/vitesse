@@ -249,6 +249,7 @@ run_rider_capture :: proc(rider_shot: string) {
 	rl.SetShaderValue(fog_shader, loc_fog_density, &zero_fog, rl.SHADER_UNIFORM_FLOAT)
 	for v in views {
 		reset_frame_arena()
+		scarf_cloth_reset()
 		ps := Pose{crouch = 0.25, speed = 38.0, t = 0.5, darkslide_k = v.darkslide, powerslide_k = v.powerslide, powerslide_dir = 1.0}
 		c := rl.Camera3D{v.pos, v3(0, v.ty, 0), v3(0, 1, 0), v.fov, rl.CAMERA_PERSPECTIVE}
 		rl.SetShaderValue(fog_shader, loc_view_pos, &c.position, rl.SHADER_UNIFORM_VEC3)
@@ -345,14 +346,12 @@ run_demo_video_capture :: proc(out_mp4: string) {
 		in_act.right = dh < -0.008
 
 		_, on_rail := mt_rider.stance.(Stance_Grind)
-		// Powerslide showcase inside the Superpipe Canyon (z=162..208) and before Kicker #2 (z=485..530)!
-		in_ps_zone := !on_rail && !mt_rider.p.air && ((z > 165.0 && z < 208.0) || (z > 485.0 && z < 525.0))
+		// Brief controlled powerslide carve before returning cleanly onto kicker line!
+		in_ps_zone := !on_rail && !mt_rider.p.air && ((z > 168.0 && z < 194.0) || (z > 495.0 && z < 520.0))
 		if in_ps_zone {
 			in_act.drift = true
-			in_act.right = true
-			in_act.left = false
 		}
-		// Flip into DARKSLIDE RAIL midway down Sky-Rail #1 (z > 106) and Sky-Rail #2 (z > 410)!
+		// Flip into DARKSLIDE RAIL midway down Sky-Rail #1 and Sky-Rail #2!
 		in_act.darkslide = on_rail && ((z > 104.0 && z < 150.0) || (z > 410.0 && z < 460.0))
 		in_act.boost = (z > 215.0 && z < 268.0) || (z > 530.0 && z < 588.0)
 

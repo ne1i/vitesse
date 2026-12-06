@@ -15,6 +15,23 @@ MAX_RESPAWNS       :: 64
 GHOST_HZ           :: 30
 MAX_GHOST_FRAMES   :: GHOST_HZ * 600
 GRAVITY            :: f32(20.0)
+// Unified snowboarding physics constants shared by Track mode (player.fm) and Open World (mountain.fm).
+PHYS_DRAG_NORMAL   :: f32(0.0016)
+PHYS_DRAG_TUCK     :: f32(0.0009)
+PHYS_BASE_FRICTION :: f32(0.5)
+PHYS_TURN_SCRUB    :: f32(0.042)
+PHYS_DRIFT_BRAKE   :: f32(0.08)
+PHYS_BOOST_ACCEL   :: f32(30.0)
+PHYS_OLLIE_VY      :: f32(7.5)
+PHYS_TURN_LOW      :: f32(1.9)
+PHYS_TURN_HIGH     :: f32(1.15)
+PHYS_DRIFT_TURN    :: f32(1.7)
+PHYS_TUCK_TURN     :: f32(0.65)
+PHYS_DARK_TURN     :: f32(0.68)
+PHYS_AIR_TURN      :: f32(0.8)
+PHYS_AIR_PITCH     :: f32(1.9)
+PHYS_AIR_GRAV_UP   :: f32(1.7)
+PHYS_AIR_GRAV_DOWN :: f32(0.85)
 DEG_TO_RAD         :: f32(math.PI / 180.0)
 TRACK_COUNT        :: 9
 TRAINING_TRACK     :: TRACK_COUNT
@@ -209,21 +226,7 @@ Updater_State :: enum i32 {
 	Failed      = 6,
 }
 
-Rider_Part :: enum i32 {
-	Board    = 0,
-	Shoe     = 1,
-	Shin     = 2,
-	Thigh    = 3,
-	Pelvis   = 4,
-	Torso    = 5,
-	Tank     = 6,
-	Head     = 7,
-	UpperArm = 8,
-	Forearm  = 9,
-	Hand     = 10,
-}
-
-RIDER_PART_COUNT :: 11
+RIDER_JOINT_COUNT :: 17
 
 Sample :: struct {
 	px:    f32,

@@ -37,7 +37,6 @@
         ./tests
         ./tools/gen_assets.fm
         ./icon.svg
-        ./rider_model.h
         ./assets
       ];
     };

@@ -155,6 +155,7 @@ reset_run :: proc(with_countdown: bool) {
 	player_state.last_safe_s = player_state.s
 	fall_count = 0
 	camera_snap_requested = true
+	scarf_cloth_reset()
 	if with_countdown {
 		screen_state = .Count
 	} else {
@@ -203,46 +204,13 @@ load_street_font :: proc() {
 	street_font_loaded = true
 }
 
-// Draws a filled skewed parallelogram (positive skew leans top edge right — Jet Set Radio / Lethal League style!).
-draw_skew_quad :: proc(x, y, w, h, skew: f32, col: rl.Color) {
-	tl := rl.Vector2{x + skew, y}
-	tr := rl.Vector2{x + w + skew, y}
-	br := rl.Vector2{x + w, y + h}
-	bl := rl.Vector2{x, y + h}
-	rl.DrawTriangle(tl, bl, br, col)
-	rl.DrawTriangle(tl, br, tr, col)
-}
-
-// Street/grunge arcade panel: hard ink shadow, dark slate tape body, neon diagonal slash & grunge corner notches.
-draw_skew_panel :: proc(x, y, w, h, skew: f32, bg: rl.Color, accent: rl.Color) {
-	// Hard comic ink offset drop shadow
-	draw_skew_quad(x + 6.0, y + 6.0, w, h, skew, rl.Color{8, 8, 18, 225})
-	// Outer ink frame
-	draw_skew_quad(x - 2.5, y - 2.5, w + 5.0, h + 5.0, skew, rl.Color{10, 12, 22, 245})
-	// Main dark card body
-	draw_skew_quad(x, y, w, h, skew, bg)
-	// Bold left diagonal neon slash + thin secondary grunge stripe
-	draw_skew_quad(x, y, 10.0, h, skew, accent)
-	draw_skew_quad(x + 15.0, y, 3.0, h, skew, rl.Color{accent.r, accent.g, accent.b, 140})
-	// Subtle distressed corner tape slashes on bottom-right
-	draw_skew_quad(x + w - 26.0, y + h - 6.0, 22.0, 4.0, skew * 0.2, accent)
-	draw_skew_quad(x + w - 42.0, y + h - 6.0, 10.0, 4.0, skew * 0.2, rl.Color{255, 255, 255, 130})
-}
-
 draw_text_center :: proc(text: string, cx: i32, y: i32, size: i32, color: rl.Color) {
 	draw_text_f(text, cx - measure_text_f(text, size) / 2, y, size, color)
 }
 
 draw_text_shadow :: proc(text: string, x: i32, y: i32, size: i32, color: rl.Color) {
-	ink := rl.Color{10, 10, 22, color.a}
-	off := i32(3) if size >= 32 else i32(2)
-	// Crisp comic ink outline + punchy diagonal offset drop shadow
-	draw_text_f(text, x + off, y + off, size, ink)
-	if size >= 24 {
-		draw_text_f(text, x - 1, y - 1, size, ink)
-		draw_text_f(text, x + 1, y - 1, size, ink)
-		draw_text_f(text, x - 1, y + 1, size, ink)
-	}
+	sh_a := u8(f32(color.a) * 0.65)
+	draw_text_f(text, x + 2, y + 2, size, rl.Color{0, 0, 0, sh_a})
 	draw_text_f(text, x, y, size, color)
 }
 
@@ -422,24 +390,12 @@ draw_popups :: proc() {
 		if q.life <= 0.0 do continue
 		a := clamp_f32(q.life / 0.3, 0.0, 1.0)
 		k := 1.0 - q.life / q.max_life
-		size := i32(44 - i * 5) + (i32((0.1 - k) * 180.0) if k < 0.1 else i32(0))
+		size := i32(38 - i * 4) + (i32((0.1 - k) * 140.0) if k < 0.1 else i32(0))
 		txt := popup_text(q)
 		for size > 14 && measure_text_f(txt, size) > w - 80 do size -= 2
-		tw := measure_text_f(txt, size)
-		py := i32(f32(hh) * 0.20 + f32(i * 48) - k * 18.0)
+		py := i32(f32(hh) * 0.22 + f32(i * 42) - k * 16.0)
 		c := q.color
 		c.a = u8(255.0 * a)
-		// Skewed Lethal League comic tape-strip behind the top 2 active popups!
-		if i < 2 {
-			bw := f32(tw) + 46.0
-			bh := f32(size) + 12.0
-			bx := f32(w) * 0.5 - bw * 0.5 - 6.0
-			by := f32(py) - 6.0
-			draw_skew_quad(bx + 5.0, by + 5.0, bw, bh, 14.0, rl.Color{8, 8, 18, u8(210.0 * a)})
-			draw_skew_quad(bx, by, bw, bh, 14.0, rl.Color{16, 18, 34, u8(225.0 * a)})
-			draw_skew_quad(bx, by, 9.0, bh, 14.0, c)
-			draw_skew_quad(bx + bw - 9.0, by, 9.0, bh, 14.0, c)
-		}
 		draw_text_center_shadow(txt, w / 2, py, size, c)
 	}
 }

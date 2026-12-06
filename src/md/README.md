@@ -9,7 +9,7 @@ Vitesse est un jeu de descente 3D axé sur la vitesse, les sauts, les figures et
 ## Subtilités importantes
 
 - Les pistes officielles, les niveaux joueurs (`.vniv`), les replays (`.vrep`) et les sauvegardes (`.sav`) utilisent des formats déterministes identiques sous Linux et Windows.
-- Le modèle 3D du personnage (`rider_model.h`) et son atlas (`assets/rider_atlas.png`) sont générés par `tools/rider_blender.py` et ne sont jamais modifiés à la main.
+- Tous les assets 3D (`assets/models/*.obj`, `assets/models/rider.skin`) et l'atlas du personnage (`assets/rider_atlas.png`) sont générés en Formula pur par `tools/gen_assets.fm` (`make assets`) et embarqués dans `.rodata` via `#load`. Ne pas modifier ces fichiers générés à la main.
 - Tous les tests automatisés et captures de vérification tournent en mode headless sans ouvrir de fenêtre sur le bureau.
 
 ## File Index

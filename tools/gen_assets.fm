@@ -499,6 +499,874 @@ build_pine :: proc(out_dir: string) {
 	sculpt_export_obj(&s, p)
 }
 
+// ---------------------------------------------------------------- Pure Formula PNG Encoder (RGB, 8-bit)
+
+append_u32_be :: proc(buf: ^collections.Array(u8), v: u32) {
+	_ = collections.append(buf, u8((v >> 24) & 0xFF))
+	_ = collections.append(buf, u8((v >> 16) & 0xFF))
+	_ = collections.append(buf, u8((v >> 8) & 0xFF))
+	_ = collections.append(buf, u8(v & 0xFF))
+}
+
+png_crc32 :: proc "contextless" (data: []u8) -> u32 {
+	crc: u32 = 0xFFFFFFFF
+	for b in data {
+		crc ~= u32(b)
+		for _ in 0 ..< 8 {
+			if (crc & 1) != 0 do crc = (crc >> 1) ~ 0xEDB88320
+			else do crc >>= 1
+		}
+	}
+	return ~crc
+}
+
+png_append_chunk :: proc(out: ^collections.Array(u8), tag: [4]u8, payload: []u8) {
+	append_u32_be(out, u32(len(payload)))
+	start := len(collections.to_slice(out))
+	for i in 0 ..< 4 do _ = collections.append(out, tag[i])
+	for b in payload do _ = collections.append(out, b)
+	crc := png_crc32(collections.to_slice(out)[start:])
+	append_u32_be(out, crc)
+}
+
+write_png_rgb :: proc(path: string, w, h: int, rgb: []u8) {
+	alloc := os.heap_allocator()
+	raw_len := h * (1 + w * 3)
+	raw := collections.array_make(u8, raw_len, alloc)
+	defer collections.destroy(&raw)
+	for y in 0 ..< h {
+		_ = collections.append(&raw, u8(0)) // filter None
+		row_off := y * w * 3
+		for i in 0 ..< w * 3 {
+			_ = collections.append(&raw, rgb[row_off + i])
+		}
+	}
+	raw_slice := collections.to_slice(&raw)
+
+	// Zlib stream with uncompressed DEFLATE stored blocks (100% spec-compliant PNG).
+	zbuf := collections.array_make(u8, len(raw_slice) + 64, alloc)
+	defer collections.destroy(&zbuf)
+	_ = collections.append(&zbuf, u8(0x78))
+	_ = collections.append(&zbuf, u8(0x01))
+	pos := 0
+	for pos < len(raw_slice) {
+		rem := len(raw_slice) - pos
+		blk := rem if rem <= 65535 else 65535
+		is_last: u8 = 1 if (pos + blk >= len(raw_slice)) else 0
+		_ = collections.append(&zbuf, is_last)
+		lo := u8(blk & 0xFF)
+		hi := u8((blk >> 8) & 0xFF)
+		_ = collections.append(&zbuf, lo)
+		_ = collections.append(&zbuf, hi)
+		_ = collections.append(&zbuf, ~lo)
+		_ = collections.append(&zbuf, ~hi)
+		for k in 0 ..< blk do _ = collections.append(&zbuf, raw_slice[pos + k])
+		pos += blk
+	}
+	// Adler-32
+	s1: u32 = 1
+	s2: u32 = 0
+	for b in raw_slice {
+		s1 = (s1 + u32(b)) % 65521
+		s2 = (s2 + s1) % 65521
+	}
+	append_u32_be(&zbuf, (s2 << 16) | s1)
+
+	out := collections.array_make(u8, len(raw_slice) + 128, alloc)
+	defer collections.destroy(&out)
+	sig := [8]u8{137, 80, 78, 71, 13, 10, 26, 10}
+	for b in sig do _ = collections.append(&out, b)
+
+	ihdr := collections.array_make(u8, 13, alloc)
+	defer collections.destroy(&ihdr)
+	append_u32_be(&ihdr, u32(w))
+	append_u32_be(&ihdr, u32(h))
+	_ = collections.append(&ihdr, u8(8)) // 8-bit
+	_ = collections.append(&ihdr, u8(2)) // RGB
+	_ = collections.append(&ihdr, u8(0))
+	_ = collections.append(&ihdr, u8(0))
+	_ = collections.append(&ihdr, u8(0))
+	png_append_chunk(&out, [4]u8{'I', 'H', 'D', 'R'}, collections.to_slice(&ihdr))
+	png_append_chunk(&out, [4]u8{'I', 'D', 'A', 'T'}, collections.to_slice(&zbuf))
+	png_append_chunk(&out, [4]u8{'I', 'E', 'N', 'D'}, []u8{})
+
+	err := os.write_entire_file(path, collections.to_slice(&out))
+	if err != .None do format.println("ERROR writing PNG {}", path)
+	else do format.println("PNG {}x{} RGB ({} bytes) -> {}", w, h, len(collections.to_slice(&out)), path)
+}
+
+// ---------------------------------------------------------------- Painterly Rider Texture Atlas (512x256)
+
+clamp01 :: proc "contextless" (v: f32) -> f32 {
+	if v < 0.0 do return 0.0
+	if v > 1.0 do return 1.0
+	return v
+}
+
+abs32 :: proc "contextless" (v: f32) -> f32 {
+	return -v if v < 0.0 else v
+}
+
+min32 :: proc "contextless" (a, b: f32) -> f32 {
+	return a if a < b else b
+}
+
+max32 :: proc "contextless" (a, b: f32) -> f32 {
+	return a if a > b else b
+}
+
+lerp32 :: proc "contextless" (a, b, t: f32) -> f32 {
+	return a + (b - a) * t
+}
+
+smooth32 :: proc "contextless" (e0, e1, x: f32) -> f32 {
+	t := clamp01((x - e0) / (e1 - e0))
+	return t * t * (3.0 - 2.0 * t)
+}
+
+build_rider_atlas :: proc(path: string) {
+	W :: 512
+	H :: 256
+	alloc := os.heap_allocator()
+	pix := collections.array_make(u8, W * H * 3, alloc)
+	defer collections.destroy(&pix)
+	for _ in 0 ..< W * H * 3 do _ = collections.append(&pix, u8(0))
+	buf := collections.to_slice(&pix)
+
+	set_px :: proc "contextless" (buf: []u8, x, y: int, r, g, b: f32) {
+		idx := (y * W + x) * 3
+		buf[idx]     = u8(clamp01(r) * 255.0 + 0.5)
+		buf[idx + 1] = u8(clamp01(g) * 255.0 + 0.5)
+		buf[idx + 2] = u8(clamp01(b) * 255.0 + 0.5)
+	}
+
+	// Clean alpine technical wardrobe & snowboard graphics (zero noisy speckles!).
+	// Layout (u in [0..1], v in [0..1] where y=0 is top v=0):
+	//   [0.00..0.25, 0.00..0.50] Jacket shell (coral-orange + slate shoulder yoke + zipper seam)
+	//   [0.25..0.50, 0.00..0.50] Snow pants (deep slate-indigo twill + charcoal knee patches)
+	//   [0.50..0.75, 0.00..0.25] Knit beanie (deep teal-navy ribbed knit + cream/coral band)
+	//   [0.50..0.625,0.25..0.50] Skin face (warm alpine skin tone)
+	//   [0.625..0.75,0.25..0.50] Ski goggles (iridescent cyan-gold lens + matte dark frame)
+	//   [0.75..1.00, 0.00..0.25] Boots & gloves (matte graphite leather + ochre trim)
+	//   [0.75..1.00, 0.25..0.50] Boost pack (gunmetal shell + cyan thruster accent)
+	//   [0.00..0.50, 0.50..1.00] Snowboard top-sheet (snow-white, obsidian diagonal & coral stripe)
+	//   [0.50..0.75, 0.50..1.00] Snowboard base (high-contrast coral & gold speed graphic)
+	//   [0.75..1.00, 0.50..1.00] Wool scarf (crimson & warm cream woven knit stripes)
+	for y in 0 ..< H {
+		v := f32(y) / f32(H)
+		for x in 0 ..< W {
+			u := f32(x) / f32(W)
+			// Subtle woven micro-grain (never blotchy)
+			grain := (hsh(x, y, 17) - 0.5) * 0.022
+			r, g, b: f32 = 0.5, 0.5, 0.5
+
+			if v < 0.50 {
+				if u < 0.25 {
+					// Jacket shell: lu in [0..1] around torso (0.5 = front zipper), lv in [0..1] bottom->collar
+					lu := u / 0.25
+					lv := v / 0.50
+					weave := math.sin(f32(x) * 0.7) * 0.008 + math.sin(f32(y) * 0.7) * 0.008
+					// Warm alpine burnt-coral shell
+					r, g, b = 0.88 + weave, 0.34 + weave, 0.16 + weave
+					// Slate-navy shoulder yoke & collar band (lv > 0.70)
+					yoke := smooth32(0.68, 0.72, lv)
+					r = lerp32(r, 0.15, yoke)
+					g = lerp32(g, 0.19, yoke)
+					b = lerp32(b, 0.27, yoke)
+					// Crisp cream chest stripe at lv = 0.64..0.69
+					stripe := smooth32(0.62, 0.64, lv) * (1.0 - smooth32(0.68, 0.70, lv))
+					r = lerp32(r, 0.94, stripe)
+					g = lerp32(g, 0.91, stripe)
+					b = lerp32(b, 0.85, stripe)
+					// Dark waterproof hem band at bottom (lv < 0.10)
+					hem := 1.0 - smooth32(0.08, 0.12, lv)
+					r = lerp32(r, 0.14, hem)
+					g = lerp32(g, 0.17, hem)
+					b = lerp32(b, 0.24, hem)
+					// Subtle center front zipper line (lu near 0.50)
+					zip := 1.0 - smooth32(0.010, 0.022, abs32(lu - 0.50))
+					r = lerp32(r, 0.10, zip * 0.75)
+					g = lerp32(g, 0.12, zip * 0.75)
+					b = lerp32(b, 0.16, zip * 0.75)
+				} else if u < 0.50 {
+					// Snow pants: lv 0=cuff -> 1=hip, knee at lv ~ 0.45
+					lv := v / 0.50
+					twill := math.sin(f32(x + y) * 0.85) * 0.010
+					r, g, b = 0.18 + twill, 0.22 + twill, 0.31 + twill
+					// Reinforced charcoal knee patch (lv in 0.36..0.56)
+					knee := smooth32(0.35, 0.39, lv) * (1.0 - smooth32(0.54, 0.58, lv))
+					r = lerp32(r, 0.11, knee * 0.75)
+					g = lerp32(g, 0.13, knee * 0.75)
+					b = lerp32(b, 0.19, knee * 0.75)
+					// Scuff guard at cuff (lv < 0.12)
+					cuff := 1.0 - smooth32(0.10, 0.14, lv)
+					r = lerp32(r, 0.10, cuff)
+					g = lerp32(g, 0.11, cuff)
+					b = lerp32(b, 0.15, cuff)
+				} else if u < 0.75 {
+					if v < 0.25 {
+						// Knit beanie: ribbed vertical knit + warm cream/coral cuff stripe
+						lv := v / 0.25
+						rib := math.sin(f32(x) * 1.15) * 0.032
+						r, g, b = 0.12 + rib, 0.26 + rib, 0.36 + rib
+						band1 := smooth32(0.16, 0.20, lv) * (1.0 - smooth32(0.30, 0.34, lv))
+						r = lerp32(r, 0.94 + rib, band1)
+						g = lerp32(g, 0.90 + rib, band1)
+						b = lerp32(b, 0.83 + rib, band1)
+						band2 := smooth32(0.32, 0.35, lv) * (1.0 - smooth32(0.41, 0.44, lv))
+						r = lerp32(r, 0.88 + rib, band2)
+						g = lerp32(g, 0.34 + rib, band2)
+						b = lerp32(b, 0.18 + rib, band2)
+					} else if u < 0.625 {
+						// Clean warm skin tone
+						lv := (v - 0.25) / 0.25
+						r = lerp32(0.86, 0.92, lv)
+						g = lerp32(0.66, 0.74, lv)
+						b = lerp32(0.54, 0.62, lv)
+					} else {
+						// Reflective ski goggles lens (cyan -> warm gold sunset + diagonal sheen)
+						lu := (u - 0.625) / 0.125
+						lv := (v - 0.25) / 0.25
+						border := smooth32(0.0, 0.10, lu) * smooth32(0.0, 0.10, 1.0 - lu) * smooth32(0.0, 0.14, lv) * smooth32(0.0, 0.14, 1.0 - lv)
+						lr := lerp32(0.12, 0.98, smooth32(0.15, 0.85, lv))
+						lg := lerp32(0.76, 0.68, lv)
+						lb := lerp32(0.92, 0.26, lv)
+						sheen := 1.0 - smooth32(0.04, 0.14, abs32((lu * 0.85 + lv * 0.55) - 0.62))
+						lr = lerp32(lr, 1.0, sheen * 0.65)
+						lg = lerp32(lg, 0.98, sheen * 0.65)
+						lb = lerp32(lb, 0.94, sheen * 0.65)
+						r = lerp32(0.10, lr, border)
+						g = lerp32(0.12, lg, border)
+						b = lerp32(0.16, lb, border)
+					}
+				} else {
+					if v < 0.25 {
+						// Boots & gloves: matte graphite + warm ochre collar
+						lv := v / 0.25
+						r, g, b = 0.14, 0.15, 0.19
+						trim := smooth32(0.72, 0.76, lv) * (1.0 - smooth32(0.88, 0.92, lv))
+						r = lerp32(r, 0.86, trim)
+						g = lerp32(g, 0.58, trim)
+						b = lerp32(b, 0.20, trim)
+					} else {
+						// Boost pack: gunmetal shell + cyan vent ring
+						lu := (u - 0.75) / 0.25
+						lv := (v - 0.25) / 0.25
+						r, g, b = 0.20, 0.23, 0.30
+						glow := smooth32(0.06, 0.14, lv) * (1.0 - smooth32(0.22, 0.28, lv)) * smooth32(0.2, 0.3, lu) * smooth32(0.2, 0.3, 1.0 - lu)
+						r = lerp32(r, 0.22, glow)
+						g = lerp32(g, 0.88, glow)
+						b = lerp32(b, 0.98, glow)
+					}
+				}
+			} else {
+				if u < 0.50 {
+					// Snowboard top-sheet: lu across width, lv tail->nose
+					lu := u / 0.50
+					lv := (v - 0.50) / 0.50
+					r, g, b = 0.93, 0.94, 0.96
+					// Bold diagonal charcoal slash + coral speed stripe
+					diag := lv - (lu - 0.5) * 0.45
+					dark := smooth32(0.32, 0.34, diag) * (1.0 - smooth32(0.66, 0.68, diag))
+					r = lerp32(r, 0.12, dark)
+					g = lerp32(g, 0.14, dark)
+					b = lerp32(b, 0.20, dark)
+					coral := smooth32(0.46, 0.48, diag) * (1.0 - smooth32(0.55, 0.57, diag))
+					r = lerp32(r, 0.94, coral)
+					g = lerp32(g, 0.34, coral)
+					b = lerp32(b, 0.14, coral)
+					// Steel rail edge pinstripe
+					rail := 1.0 - smooth32(0.02, 0.05, min32(lu, 1.0 - lu))
+					r = lerp32(r, 0.36, rail)
+					g = lerp32(g, 0.42, rail)
+					b = lerp32(b, 0.50, rail)
+				} else if u < 0.75 {
+					// Snowboard base (Darkslide): bold electric coral + warm gold chevron
+					lu := (u - 0.50) / 0.25
+					lv := (v - 0.50) / 0.50
+					r, g, b = 0.92, 0.28, 0.14
+					chev := abs32(lu - 0.5) * 0.65 + lv
+					gold := smooth32(0.42, 0.45, chev) * (1.0 - smooth32(0.62, 0.65, chev))
+					r = lerp32(r, 0.98, gold)
+					g = lerp32(g, 0.80, gold)
+					b = lerp32(b, 0.22, gold)
+					ink := smooth32(0.66, 0.69, chev) * (1.0 - smooth32(0.76, 0.79, chev))
+					r = lerp32(r, 0.10, ink)
+					g = lerp32(g, 0.12, ink)
+					b = lerp32(b, 0.18, ink)
+				} else {
+					// Woven wool scarf: alternating crimson & warm cream knit stripes!
+					lv := (v - 0.50) / 0.50
+					knit := math.sin(f32(x) * 1.1) * 0.024 + math.sin(f32(y) * 1.4) * 0.020
+					stripe_phase := lv * 6.0
+					st := stripe_phase - math.floor(stripe_phase)
+					is_cream := smooth32(0.66, 0.72, st) * (1.0 - smooth32(0.92, 0.98, st))
+					r = lerp32(0.84, 0.95, is_cream) + knit
+					g = lerp32(0.20, 0.90, is_cream) + knit
+					b = lerp32(0.18, 0.82, is_cream) + knit
+				}
+			}
+			set_px(buf, x, y, r + grain, g + grain, b + grain)
+		}
+	}
+	write_png_rgb(path, W, H, buf)
+}
+
+// ---------------------------------------------------------------- Continuous Welded Skinned Rider (.obj + .skin)
+
+Skin_Vert :: struct {
+	pos:    Vec3,
+	u, v:   f32,
+	b0, b1: u8,
+	w0, w1: f32,
+}
+
+Skin_Tri :: struct {
+	a, b, c: int,
+}
+
+Skin_Joint :: struct {
+	name:   string,
+	parent: int,
+	pos:    Vec3,
+}
+
+Skin_Mesh :: struct {
+	verts: collections.Array(Skin_Vert),
+	tris:  collections.Array(Skin_Tri),
+}
+
+// 17-bone anatomical snowboarding A-pose skeleton (chest faces +X, front foot +Z, rear foot -Z).
+RIDER_JOINTS :: [17]Skin_Joint{
+	{"pelvis",      -1, Vec3{ 0.00, 0.90,  0.00}},
+	{"spine",        0, Vec3{ 0.00, 1.09,  0.00}},
+	{"chest",        1, Vec3{ 0.00, 1.30,  0.00}},
+	{"neck",         2, Vec3{ 0.00, 1.46,  0.00}},
+	{"head",         3, Vec3{ 0.00, 1.54,  0.00}},
+	{"l_thigh",      0, Vec3{ 0.00, 0.87,  0.11}},
+	{"l_shin",       5, Vec3{ 0.03, 0.49,  0.18}},
+	{"l_foot",       6, Vec3{ 0.00, 0.14,  0.25}},
+	{"r_thigh",      0, Vec3{ 0.00, 0.87, -0.11}},
+	{"r_shin",       8, Vec3{ 0.03, 0.49, -0.18}},
+	{"r_foot",       9, Vec3{ 0.00, 0.14, -0.25}},
+	{"l_upper_arm",  2, Vec3{ 0.00, 1.38,  0.20}},
+	{"l_forearm",   11, Vec3{ 0.00, 1.15,  0.34}},
+	{"l_hand",      12, Vec3{ 0.00, 0.93,  0.46}},
+	{"r_upper_arm",  2, Vec3{ 0.00, 1.38, -0.20}},
+	{"r_forearm",   14, Vec3{ 0.00, 1.15, -0.34}},
+	{"r_hand",      15, Vec3{ 0.00, 0.93, -0.46}},
+}
+
+sm_add_v :: proc(m: ^Skin_Mesh, pos: Vec3, u, v: f32, b0, b1: u8, w0: f32) -> int {
+	w0c := clamp01(w0)
+	idx := len(collections.to_slice(&m.verts))
+	_ = collections.append(&m.verts, Skin_Vert{pos = pos, u = u, v = v, b0 = b0, b1 = b1, w0 = w0c, w1 = 1.0 - w0c})
+	return idx
+}
+
+sm_tri :: proc(m: ^Skin_Mesh, a, b, c: int) {
+	_ = collections.append(&m.tris, Skin_Tri{a = a, b = b, c = c})
+}
+
+sm_quad :: proc(m: ^Skin_Mesh, a, b, c, d: int) {
+	sm_tri(m, a, b, c)
+	sm_tri(m, a, c, d)
+}
+
+Ring_Spec :: struct {
+	center: Vec3,
+	rx, rz: f32,
+	u0, u1: f32,
+	v:      f32,
+	b0, b1: u8,
+	w0:     f32,
+}
+
+// Smooth welded loft along vertical/arbitrary axis with continuous UV & skinning weights.
+sm_loft_vertical :: proc(m: ^Skin_Mesh, rings: []Ring_Spec, n_seg: int, cap0: bool, cap1: bool) {
+	nu := len(rings)
+	alloc := os.heap_allocator()
+	ids := collections.array_make(int, nu * (n_seg + 1), alloc)
+	defer collections.destroy(&ids)
+	for i in 0 ..< nu {
+		r := rings[i]
+		for k in 0 ..= n_seg {
+			frac := f32(k) / f32(n_seg)
+			// k=0 starts at -X (back seam), k=n_seg/2 is +X (front zipper)
+			ang := math.FULL_TURN * math.Turns(frac) + math.HALF_TURN
+			sa, ca := math.sine_cosine(ang)
+			p := Vec3{r.center.x + r.rx * f32(ca), r.center.y, r.center.z + r.rz * f32(sa)}
+			uu := lerp32(r.u0, r.u1, frac)
+			_ = collections.append(&ids, sm_add_v(m, p, uu, r.v, r.b0, r.b1, r.w0))
+		}
+	}
+	stride := n_seg + 1
+	v_at := collections.to_slice(&ids)
+	for i in 0 ..< nu - 1 {
+		for k in 0 ..< n_seg {
+			sm_quad(m, v_at[i * stride + k], v_at[i * stride + k + 1], v_at[(i + 1) * stride + k + 1], v_at[(i + 1) * stride + k])
+		}
+	}
+	if cap0 {
+		r0 := rings[0]
+		ci := sm_add_v(m, r0.center, (r0.u0 + r0.u1) * 0.5, r0.v, r0.b0, r0.b1, r0.w0)
+		for k in 0 ..< n_seg {
+			sm_tri(m, v_at[k + 1], v_at[k], ci)
+		}
+	}
+	if cap1 {
+		rlast := rings[nu - 1]
+		ci := sm_add_v(m, rlast.center, (rlast.u0 + rlast.u1) * 0.5, rlast.v, rlast.b0, rlast.b1, rlast.w0)
+		base := (nu - 1) * stride
+		for k in 0 ..< n_seg {
+			sm_tri(m, v_at[base + k], v_at[base + k + 1], ci)
+		}
+	}
+}
+
+Limb_Node :: struct {
+	center: Vec3,
+	axis:   Vec3,
+	rx, rz: f32,
+	front:  f32, // optional forward toe protrusion along +X
+	u0, u1: f32,
+	v:      f32,
+	b0, b1: u8,
+	w0:     f32,
+}
+
+sm_loft_limb :: proc(m: ^Skin_Mesh, nodes: []Limb_Node, n_seg: int, cap0: bool, cap1: bool) {
+	nu := len(nodes)
+	alloc := os.heap_allocator()
+	ids := collections.array_make(int, nu * (n_seg + 1), alloc)
+	defer collections.destroy(&ids)
+	for i in 0 ..< nu {
+		nd := nodes[i]
+		t := geometry.vec3_normalize(nd.axis)
+		// Construct consistent local frame (bx roughly +X forward, bz roughly lateral)
+		ref := Vec3{1, 0, 0} if abs32(t.x) < 0.85 else Vec3{0, 1, 0}
+		bx := geometry.vec3_normalize(geometry.vec3_sub(ref, geometry.vec3_scale(t, geometry.vec3_dot(ref, t))))
+		bz := geometry.vec3_cross(t, bx)
+		for k in 0 ..= n_seg {
+			frac := f32(k) / f32(n_seg)
+			sa, ca := math.sine_cosine(math.FULL_TURN * math.Turns(frac))
+			fx := f32(ca) * nd.rx
+			if f32(ca) > 0.0 && nd.front > 0.0 do fx += f32(ca) * f32(ca) * nd.front
+			fz := f32(sa) * nd.rz
+			p := geometry.vec3_add(nd.center, geometry.vec3_add(geometry.vec3_scale(bx, fx), geometry.vec3_scale(bz, fz)))
+			uu := lerp32(nd.u0, nd.u1, frac)
+			_ = collections.append(&ids, sm_add_v(m, p, uu, nd.v, nd.b0, nd.b1, nd.w0))
+		}
+	}
+	stride := n_seg + 1
+	v_at := collections.to_slice(&ids)
+	for i in 0 ..< nu - 1 {
+		for k in 0 ..< n_seg {
+			sm_quad(m, v_at[i * stride + k], v_at[(i + 1) * stride + k], v_at[(i + 1) * stride + k + 1], v_at[i * stride + k + 1])
+		}
+	}
+	if cap0 {
+		n0 := nodes[0]
+		ci := sm_add_v(m, n0.center, (n0.u0 + n0.u1) * 0.5, n0.v, n0.b0, n0.b1, n0.w0)
+		for k in 0 ..< n_seg {
+			sm_tri(m, v_at[k], v_at[k + 1], ci)
+		}
+	}
+	if cap1 {
+		n1 := nodes[nu - 1]
+		ci := sm_add_v(m, n1.center, (n1.u0 + n1.u1) * 0.5, n1.v, n1.b0, n1.b1, n1.w0)
+		base := (nu - 1) * stride
+		for k in 0 ..< n_seg {
+			sm_tri(m, v_at[base + k + 1], v_at[base + k], ci)
+		}
+	}
+}
+
+build_rider_skinned :: proc(out_dir: string) {
+	alloc := os.heap_allocator()
+	m := Skin_Mesh{
+		verts = collections.array_make(Skin_Vert, 2048, alloc),
+		tris  = collections.array_make(Skin_Tri, 4096, alloc),
+	}
+	defer collections.destroy(&m.verts)
+	defer collections.destroy(&m.tris)
+
+	// 1. CONTINUOUS WELDED PELVIS -> WAIST -> TORSO -> COLLAR -> NECK (zero seams, smooth weights!)
+	torso_rings := [16]Ring_Spec{
+		// Rounded pelvis/pants seat
+		{Vec3{0.00, 0.77, 0.0}, 0.088, 0.135, 0.26, 0.49, 0.48, 0, 0, 1.00},
+		{Vec3{0.00, 0.83, 0.0}, 0.118, 0.175, 0.26, 0.49, 0.46, 0, 0, 1.00},
+		{Vec3{0.00, 0.90, 0.0}, 0.130, 0.190, 0.26, 0.49, 0.44, 0, 1, 0.92},
+		// Snowboard jacket hem smoothly draping over hips
+		{Vec3{0.00, 0.96, 0.0}, 0.145, 0.200, 0.01, 0.24, 0.03, 0, 1, 0.78},
+		{Vec3{0.00, 1.03, 0.0}, 0.136, 0.184, 0.01, 0.24, 0.09, 0, 1, 0.45},
+		{Vec3{0.00, 1.10, 0.0}, 0.138, 0.186, 0.01, 0.24, 0.16, 1, 2, 0.82},
+		{Vec3{0.01, 1.18, 0.0}, 0.148, 0.200, 0.01, 0.24, 0.24, 1, 2, 0.50},
+		{Vec3{0.01, 1.26, 0.0}, 0.156, 0.215, 0.01, 0.24, 0.32, 1, 2, 0.18},
+		{Vec3{0.01, 1.34, 0.0}, 0.152, 0.222, 0.01, 0.24, 0.38, 2, 2, 1.00},
+		{Vec3{0.00, 1.40, 0.0}, 0.130, 0.208, 0.01, 0.24, 0.43, 2, 3, 0.88},
+		{Vec3{0.00, 1.44, 0.0}, 0.102, 0.136, 0.01, 0.24, 0.46, 2, 3, 0.55},
+		// Fleece collar + cozy knitted scarf neck wrap (seamlessly feeds into cloth scarf tail!)
+		{Vec3{0.00, 1.465, 0.0}, 0.095, 0.106, 0.77, 0.98, 0.54, 2, 3, 0.35},
+		{Vec3{0.00, 1.495, 0.0}, 0.096, 0.104, 0.77, 0.98, 0.62, 3, 3, 1.00},
+		{Vec3{0.00, 1.525, 0.0}, 0.088, 0.094, 0.77, 0.98, 0.70, 3, 4, 0.75},
+		{Vec3{0.00, 1.545, 0.0}, 0.064, 0.066, 0.52, 0.61, 0.34, 3, 4, 0.35},
+		{Vec3{0.00, 1.580, 0.0}, 0.056, 0.058, 0.52, 0.61, 0.38, 4, 4, 1.00},
+	}
+	sm_loft_vertical(&m, torso_rings[:], 18, true, true)
+
+	// 2. CONTINUOUS WELDED LEGS (Left/Front +Z & Right/Rear -Z): Hip cuff -> Thigh -> 5-ring Knee -> Shin -> Boot!
+	for side in 0 ..< 2 {
+		zs := f32(1.0) if side == 0 else f32(-1.0)
+		b_th := u8(5) if side == 0 else u8(8)
+		b_sh := u8(6) if side == 0 else u8(9)
+		b_ft := u8(7) if side == 0 else u8(10)
+		p_hip := RIDER_JOINTS[b_th].pos
+		p_knee := RIDER_JOINTS[b_sh].pos
+		p_ank := RIDER_JOINTS[b_ft].pos
+		d_th := geometry.vec3_normalize(geometry.vec3_sub(p_knee, p_hip))
+		d_sh := geometry.vec3_normalize(geometry.vec3_sub(p_ank, p_knee))
+		d_kn := geometry.vec3_normalize(geometry.vec3_add(d_th, d_sh))
+
+		leg_nodes := [16]Limb_Node{
+			// Hip transition smoothly blended into Pelvis (bone 0) -> zero hip seam!
+			{Vec3{0.00, 0.91, 0.095 * zs}, d_th, 0.092, 0.095, 0.0, 0.26, 0.49, 0.45, 0, b_th, 0.82},
+			{geometry.vec3_lerp(p_hip, p_knee, 0.08), d_th, 0.104, 0.102, 0.0, 0.26, 0.49, 0.42, 0, b_th, 0.45},
+			{geometry.vec3_lerp(p_hip, p_knee, 0.24), d_th, 0.108, 0.104, 0.0, 0.26, 0.49, 0.38, 0, b_th, 0.12},
+			{geometry.vec3_lerp(p_hip, p_knee, 0.50), d_th, 0.100, 0.096, 0.0, 0.26, 0.49, 0.32, b_th, b_sh, 0.96},
+			{geometry.vec3_lerp(p_hip, p_knee, 0.76), d_th, 0.092, 0.090, 0.0, 0.26, 0.49, 0.27, b_th, b_sh, 0.85},
+			// Dense smooth knee joint (5 rings across knee crease for clean 100-deg DQS bend!)
+			{geometry.vec3_lerp(p_hip, p_knee, 0.90), d_kn, 0.091, 0.089, 0.010, 0.26, 0.49, 0.24, b_th, b_sh, 0.68},
+			{p_knee,                                  d_kn, 0.092, 0.090, 0.015, 0.26, 0.49, 0.22, b_th, b_sh, 0.50},
+			{geometry.vec3_lerp(p_knee, p_ank, 0.12), d_kn, 0.090, 0.088, 0.008, 0.26, 0.49, 0.19, b_th, b_sh, 0.28},
+			{geometry.vec3_lerp(p_knee, p_ank, 0.32), d_sh, 0.088, 0.086, 0.0,   0.26, 0.49, 0.15, b_th, b_sh, 0.08},
+			{geometry.vec3_lerp(p_knee, p_ank, 0.62), d_sh, 0.089, 0.087, 0.0,   0.26, 0.49, 0.10, b_sh, b_ft, 0.96},
+			// Flared snow-pant cuff over boot collar
+			{geometry.vec3_lerp(p_knee, p_ank, 0.82), d_sh, 0.094, 0.090, 0.008, 0.26, 0.49, 0.05, b_sh, b_ft, 0.72},
+			// Sculpted snowboard boot collar -> instep -> toe box -> flat sole at y=0.052!
+			{Vec3{0.005, 0.185, 0.245 * zs}, Vec3{0, -1, 0}, 0.072, 0.068, 0.015, 0.76, 0.98, 0.20, b_sh, b_ft, 0.35},
+			{Vec3{0.012, 0.145, 0.250 * zs}, Vec3{0, -1, 0}, 0.078, 0.070, 0.032, 0.76, 0.98, 0.16, b_sh, b_ft, 0.10},
+			{Vec3{0.022, 0.105, 0.250 * zs}, Vec3{0, -1, 0}, 0.085, 0.072, 0.056, 0.76, 0.98, 0.10, b_ft, b_ft, 1.00},
+			{Vec3{0.026, 0.066, 0.250 * zs}, Vec3{0, -1, 0}, 0.088, 0.074, 0.064, 0.76, 0.98, 0.04, b_ft, b_ft, 1.00},
+			{Vec3{0.024, 0.052, 0.250 * zs}, Vec3{0, -1, 0}, 0.084, 0.070, 0.060, 0.76, 0.98, 0.02, b_ft, b_ft, 1.00},
+		}
+		sm_loft_limb(&m, leg_nodes[:], 14, true, true)
+	}
+
+	// 3. CONTINUOUS WELDED ARMS (Left +Z & Right -Z): Shoulder dome -> Upper sleeve -> Elbow -> Forearm -> Snow Mitten!
+	for side in 0 ..< 2 {
+		zs := f32(1.0) if side == 0 else f32(-1.0)
+		b_ua := u8(11) if side == 0 else u8(14)
+		b_fa := u8(12) if side == 0 else u8(15)
+		b_hd := u8(13) if side == 0 else u8(16)
+		p_sh := RIDER_JOINTS[b_ua].pos
+		p_el := RIDER_JOINTS[b_fa].pos
+		p_wr := RIDER_JOINTS[b_hd].pos
+		d_ua := geometry.vec3_normalize(geometry.vec3_sub(p_el, p_sh))
+		d_fa := geometry.vec3_normalize(geometry.vec3_sub(p_wr, p_el))
+		d_el := geometry.vec3_normalize(geometry.vec3_add(d_ua, d_fa))
+		p_tip := geometry.vec3_add(p_wr, geometry.vec3_scale(d_fa, 0.125))
+
+		// Smooth rounded shoulder deltoid tucked cleanly inside jacket yoke; sleeve UV stays in [0.01..0.11] (no front zipper on sleeve!)
+		arm_nodes := [15]Limb_Node{
+			{Vec3{0.00, 1.345, 0.140 * zs}, d_ua, 0.048, 0.048, 0.0, 0.01, 0.11, 0.43, 2, b_ua, 0.94},
+			{Vec3{0.00, 1.355, 0.175 * zs}, d_ua, 0.066, 0.064, 0.0, 0.01, 0.11, 0.41, 2, b_ua, 0.72},
+			{Vec3{0.00, 1.360, 0.202 * zs}, d_ua, 0.072, 0.070, 0.0, 0.01, 0.11, 0.38, 2, b_ua, 0.42},
+			{geometry.vec3_lerp(p_sh, p_el, 0.22), d_ua, 0.071, 0.069, 0.0, 0.01, 0.11, 0.34, 2, b_ua, 0.14},
+			{geometry.vec3_lerp(p_sh, p_el, 0.52), d_ua, 0.067, 0.065, 0.0, 0.01, 0.11, 0.29, b_ua, b_fa, 0.94},
+			{geometry.vec3_lerp(p_sh, p_el, 0.82), d_el, 0.065, 0.064, 0.0, 0.01, 0.11, 0.24, b_ua, b_fa, 0.72},
+			// Smooth elbow joint
+			{p_el,                                 d_el, 0.064, 0.063, 0.0, 0.01, 0.11, 0.21, b_ua, b_fa, 0.50},
+			{geometry.vec3_lerp(p_el, p_wr, 0.18), d_el, 0.063, 0.062, 0.0, 0.01, 0.11, 0.18, b_ua, b_fa, 0.26},
+			{geometry.vec3_lerp(p_el, p_wr, 0.50), d_fa, 0.060, 0.059, 0.0, 0.01, 0.11, 0.14, b_ua, b_fa, 0.06},
+			{geometry.vec3_lerp(p_el, p_wr, 0.82), d_fa, 0.058, 0.056, 0.0, 0.01, 0.11, 0.09, b_fa, b_hd, 0.82},
+			// Glove cuff -> sculpted mitten
+			{p_wr,                                 d_fa, 0.055, 0.053, 0.0,   0.76, 0.98, 0.20, b_fa, b_hd, 0.35},
+			{geometry.vec3_lerp(p_wr, p_tip, 0.28), d_fa, 0.055, 0.047, 0.014, 0.76, 0.98, 0.14, b_hd, b_hd, 1.00},
+			{geometry.vec3_lerp(p_wr, p_tip, 0.62), d_fa, 0.051, 0.041, 0.012, 0.76, 0.98, 0.10, b_hd, b_hd, 1.00},
+			{geometry.vec3_lerp(p_wr, p_tip, 0.88), d_fa, 0.036, 0.030, 0.004, 0.76, 0.98, 0.06, b_hd, b_hd, 1.00},
+			{p_tip,                                 d_fa, 0.012, 0.010, 0.0,   0.76, 0.98, 0.04, b_hd, b_hd, 1.00},
+		}
+		sm_loft_limb(&m, arm_nodes[:], 12, false, true)
+	}
+
+	// 4. SCULPTED HEAD + KNIT BEANIE + POM-POM (bone 4)
+	head_rings := [12]Ring_Spec{
+		{Vec3{ 0.005, 1.525, 0.0}, 0.064, 0.062, 0.51, 0.62, 0.28, 3, 4, 0.25},
+		{Vec3{ 0.015, 1.565, 0.0}, 0.092, 0.084, 0.51, 0.62, 0.34, 4, 4, 1.00},
+		{Vec3{ 0.018, 1.615, 0.0}, 0.104, 0.094, 0.51, 0.62, 0.42, 4, 4, 1.00},
+		{Vec3{ 0.014, 1.655, 0.0}, 0.106, 0.096, 0.51, 0.62, 0.47, 4, 4, 1.00},
+		// Ribbed knit beanie folded cuff + dome
+		{Vec3{ 0.006, 1.670, 0.0}, 0.116, 0.106, 0.51, 0.74, 0.04, 4, 4, 1.00},
+		{Vec3{ 0.002, 1.710, 0.0}, 0.118, 0.108, 0.51, 0.74, 0.10, 4, 4, 1.00},
+		{Vec3{-0.004, 1.750, 0.0}, 0.106, 0.098, 0.51, 0.74, 0.16, 4, 4, 1.00},
+		{Vec3{-0.010, 1.785, 0.0}, 0.078, 0.072, 0.51, 0.74, 0.21, 4, 4, 1.00},
+		{Vec3{-0.014, 1.805, 0.0}, 0.036, 0.034, 0.51, 0.74, 0.23, 4, 4, 1.00},
+		// Soft beanie pom-pom
+		{Vec3{-0.016, 1.815, 0.0}, 0.034, 0.034, 0.51, 0.74, 0.08, 4, 4, 1.00},
+		{Vec3{-0.016, 1.842, 0.0}, 0.042, 0.042, 0.51, 0.74, 0.07, 4, 4, 1.00},
+		{Vec3{-0.016, 1.868, 0.0}, 0.016, 0.016, 0.51, 0.74, 0.06, 4, 4, 1.00},
+	}
+	sm_loft_vertical(&m, head_rings[:], 16, true, true)
+
+	// 5. CURVED WRAP-AROUND SKI GOGGLES + STRAP (bone 4, hugging brow with zero face clipping!)
+	// Curved visor mesh along brow: 9 horizontal cols x 4 vertical rows (outer lens + rim depth)
+	g_cols :: 8
+	g_rows :: 3
+	g_ids: [(g_rows + 1) * (g_cols + 1)]int
+	g_back: [(g_rows + 1) * (g_cols + 1)]int
+	for r in 0 ..= g_rows {
+		fv := f32(r) / f32(g_rows)
+		vy := lerp32(1.608, 1.676, fv)
+		bulge := math.sin(fv * f32(math.PI)) * 0.010
+		for c in 0 ..= g_cols {
+			fu := f32(c) / f32(g_cols)
+			ang := lerp32(-0.82, 0.82, fu) // wraps smoothly around +X brow
+			sa := math.sin(ang)
+			ca := math.cos(ang)
+			ox := 0.016 + ca * (0.118 + bulge)
+			oz := sa * (0.106 + bulge * 0.5)
+			ix := 0.016 + ca * 0.098
+			iz := sa * 0.092
+			uu := lerp32(0.635, 0.740, fu)
+			vv := lerp32(0.265, 0.485, fv)
+			g_ids[r * (g_cols + 1) + c] = sm_add_v(&m, Vec3{ox, vy, oz}, uu, vv, 4, 4, 1.0)
+			g_back[r * (g_cols + 1) + c] = sm_add_v(&m, Vec3{ix, vy, iz}, 0.77, 0.06, 4, 4, 1.0)
+		}
+	}
+	for r in 0 ..< g_rows {
+		for c in 0 ..< g_cols {
+			s := g_cols + 1
+			sm_quad(&m, g_ids[r * s + c], g_ids[(r + 1) * s + c], g_ids[(r + 1) * s + c + 1], g_ids[r * s + c + 1])
+		}
+	}
+	// Goggle rim side walls connecting lens to frame
+	for c in 0 ..< g_cols {
+		s := g_cols + 1
+		sm_quad(&m, g_back[c], g_ids[c], g_ids[c + 1], g_back[c + 1])
+		top := g_rows * s
+		sm_quad(&m, g_ids[top + c], g_back[top + c], g_back[top + c + 1], g_ids[top + c + 1])
+	}
+	// Goggle strap wrapping cleanly around back of beanie (bone 4)
+	strap_rings := [2]Ring_Spec{
+		{Vec3{0.008, 1.628, 0.0}, 0.119, 0.109, 0.76, 0.84, 0.06, 4, 4, 1.0},
+		{Vec3{0.008, 1.656, 0.0}, 0.121, 0.111, 0.76, 0.84, 0.08, 4, 4, 1.0},
+	}
+	sm_loft_vertical(&m, strap_rings[:], 16, false, false)
+
+	// 6. COMPACT SLEEK BOOST PACK ON BACK (bone 2: Chest, positioned cleanly at x < -0.145)
+	pack_rings := [6]Ring_Spec{
+		{Vec3{-0.175, 1.13, 0.0}, 0.042, 0.082, 0.76, 0.99, 0.28, 2, 2, 1.0},
+		{Vec3{-0.188, 1.18, 0.0}, 0.062, 0.106, 0.76, 0.99, 0.32, 2, 2, 1.0},
+		{Vec3{-0.194, 1.26, 0.0}, 0.068, 0.112, 0.76, 0.99, 0.37, 2, 2, 1.0},
+		{Vec3{-0.188, 1.34, 0.0}, 0.062, 0.104, 0.76, 0.99, 0.42, 2, 2, 1.0},
+		{Vec3{-0.172, 1.39, 0.0}, 0.046, 0.082, 0.76, 0.99, 0.46, 2, 2, 1.0},
+		{Vec3{-0.155, 1.41, 0.0}, 0.024, 0.052, 0.76, 0.99, 0.48, 2, 2, 1.0},
+	}
+	sm_loft_vertical(&m, pack_rings[:], 12, true, true)
+	// Twin sleek recessed thruster nozzles under boost pack
+	for side in 0 ..< 2 {
+		zs := f32(0.056) if side == 0 else f32(-0.056)
+		noz := [3]Ring_Spec{
+			{Vec3{-0.188, 1.075, zs}, 0.030, 0.030, 0.80, 0.94, 0.29, 2, 2, 1.0},
+			{Vec3{-0.186, 1.115, zs}, 0.025, 0.025, 0.80, 0.94, 0.34, 2, 2, 1.0},
+			{Vec3{-0.182, 1.145, zs}, 0.028, 0.028, 0.80, 0.94, 0.38, 2, 2, 1.0},
+		}
+		sm_loft_vertical(&m, noz[:], 10, true, false)
+	}
+
+	// Compute smooth welded normals (averaging coincident UV-seam vertices so zero lighting creases!)
+	verts := collections.to_slice(&m.verts)
+	tris := collections.to_slice(&m.tris)
+	norms := collections.array_make(Vec3, len(verts), alloc)
+	defer collections.destroy(&norms)
+	for _ in 0 ..< len(verts) do _ = collections.append(&norms, Vec3{})
+	ns := collections.to_slice(&norms)
+	for t in tris {
+		ab := geometry.vec3_sub(verts[t.b].pos, verts[t.a].pos)
+		ac := geometry.vec3_sub(verts[t.c].pos, verts[t.a].pos)
+		fn := geometry.vec3_cross(ab, ac)
+		ns[t.a] = geometry.vec3_add(ns[t.a], fn)
+		ns[t.b] = geometry.vec3_add(ns[t.b], fn)
+		ns[t.c] = geometry.vec3_add(ns[t.c], fn)
+	}
+	// Weld normals of coincident seam vertices (< 1e-4 m apart) so UV seams are 100% invisible!
+	welded := collections.array_make(Vec3, len(verts), alloc)
+	defer collections.destroy(&welded)
+	for i in 0 ..< len(verts) {
+		acc := ns[i]
+		pi := verts[i].pos
+		for j in 0 ..< len(verts) {
+			if i == j do continue
+			d := geometry.vec3_sub(verts[j].pos, pi)
+			if geometry.vec3_dot(d, d) < 1e-7 {
+				acc = geometry.vec3_add(acc, ns[j])
+			}
+		}
+		if geometry.vec3_length(acc) > 1e-6 do acc = geometry.vec3_normalize(acc)
+		else do acc = Vec3{0, 1, 0}
+		_ = collections.append(&welded, acc)
+	}
+	wns := collections.to_slice(&welded)
+
+	// Write standard Wavefront assets/models/rider.obj (v, vt, vn, f i/i/i)
+	ob := strings.builder_make(65536, alloc)
+	defer strings.destroy(&ob)
+	_, _ = format.write(&ob, "# Vitesse continuous skinned rider (generated by tools/gen_assets.fm)\no rider\n")
+	for v in verts {
+		_, _ = format.write(&ob, "v {:.4} {:.4} {:.4}\n", v.pos.x, v.pos.y, v.pos.z)
+	}
+	for v in verts {
+		_, _ = format.write(&ob, "vt {:.4} {:.4}\n", v.u, v.v)
+	}
+	for n in wns {
+		_, _ = format.write(&ob, "vn {:.4} {:.4} {:.4}\n", n.x, n.y, n.z)
+	}
+	for t in tris {
+		a1, b1, c1 := t.a + 1, t.b + 1, t.c + 1
+		_, _ = format.write(&ob, "f {}/{}/{} {}/{}/{} {}/{}/{}\n", a1, a1, a1, b1, b1, b1, c1, c1, c1)
+	}
+	obj_buf: [256]u8
+	obj_path, _ := format.to_buffer(obj_buf[:], "{}/rider.obj", out_dir)
+	_ = os.write_entire_file(obj_path, transmute([]u8)strings.to_string(&ob))
+	format.println("OBJ rider: {} verts, {} tris -> {}", len(verts), len(tris), obj_path)
+
+	// Write clean skeleton & skinning table assets/models/rider.skin
+	sb := strings.builder_make(32768, alloc)
+	defer strings.destroy(&sb)
+	_, _ = format.write(&sb, "# Vitesse rider skeleton & 2-bone DQS weights (generated by tools/gen_assets.fm)\n")
+	for i in 0 ..< len(RIDER_JOINTS) {
+		j := RIDER_JOINTS[i]
+		_, _ = format.write(&sb, "j {} {} {:.4} {:.4} {:.4} {}\n", i, j.parent, j.pos.x, j.pos.y, j.pos.z, j.name)
+	}
+	for v in verts {
+		_, _ = format.write(&sb, "w {} {:.4} {} {:.4}\n", v.b0, v.w0, v.b1, v.w1)
+	}
+	sk_buf: [256]u8
+	sk_path, _ := format.to_buffer(sk_buf[:], "{}/rider.skin", out_dir)
+	_ = os.write_entire_file(sk_path, transmute([]u8)strings.to_string(&sb))
+	format.println("SKIN rider: {} joints, {} weights -> {}", len(RIDER_JOINTS), len(verts), sk_path)
+}
+
+// Sculpted twin-tip freestyle snowboard with parabolic sidecut, upturned rockers, and step-in bindings.
+build_board :: proc(out_dir: string) {
+	alloc := os.heap_allocator()
+	m := Skin_Mesh{
+		verts = collections.array_make(Skin_Vert, 512, alloc),
+		tris  = collections.array_make(Skin_Tri, 1024, alloc),
+	}
+	defer collections.destroy(&m.verts)
+	defer collections.destroy(&m.tris)
+
+	// Board cross-section along z = -0.82 .. +0.82 (24 stations)
+	nz :: 24
+	top_l, top_r, bot_l, bot_r: [nz + 1]int
+	top_l_b, top_r_b, bot_l_b, bot_r_b: [nz + 1]int // separate bottom UV copies so base graphic is clean!
+	for i in 0 ..= nz {
+		fz := f32(i) / f32(nz)
+		z := lerp32(-0.82, 0.82, fz)
+		az := abs32(z)
+		// Rounded nose/tail tips + subtle freestyle waist sidecut
+		hw: f32
+		if az > 0.62 {
+			tip_u := clamp01((az - 0.62) / 0.20)
+			hw = 0.156 * math.sqrt(max32(0.02, 1.0 - tip_u * tip_u))
+		} else {
+			hw = 0.130 + 0.026 * (az / 0.62) * (az / 0.62)
+		}
+		// Smooth upturned nose & tail rockers
+		rocker := f32(0.0)
+		if az > 0.54 {
+			ru := (az - 0.54) / 0.28
+			rocker = 0.105 * ru * ru
+		}
+		thick := f32(0.024) * (1.0 - 0.35 * smooth32(0.55, 0.82, az))
+		y_bot := 0.026 + rocker
+		y_top := y_bot + thick
+
+		vt_z := lerp32(0.52, 0.98, fz)
+		top_l[i] = sm_add_v(&m, Vec3{-hw, y_top, z}, 0.02, vt_z, 0, 0, 1.0)
+		top_r[i] = sm_add_v(&m, Vec3{ hw, y_top, z}, 0.48, vt_z, 0, 0, 1.0)
+		bot_l[i] = sm_add_v(&m, Vec3{-hw * 0.94, y_bot, z}, 0.01, vt_z, 0, 0, 1.0)
+		bot_r[i] = sm_add_v(&m, Vec3{ hw * 0.94, y_bot, z}, 0.49, vt_z, 0, 0, 1.0)
+
+		top_l_b[i] = sm_add_v(&m, Vec3{-hw * 0.94, y_bot, z}, 0.52, vt_z, 0, 0, 1.0)
+		top_r_b[i] = sm_add_v(&m, Vec3{ hw * 0.94, y_bot, z}, 0.73, vt_z, 0, 0, 1.0)
+		bot_l_b[i] = sm_add_v(&m, Vec3{-hw, y_top, z}, 0.01, vt_z, 0, 0, 1.0)
+		bot_r_b[i] = sm_add_v(&m, Vec3{ hw, y_top, z}, 0.49, vt_z, 0, 0, 1.0)
+	}
+	for i in 0 ..< nz {
+		// Top deck (+Y)
+		sm_quad(&m, top_l[i], top_l[i + 1], top_r[i + 1], top_r[i])
+		// Bottom base (-Y, using Darkslide graphic UV!)
+		sm_quad(&m, top_r_b[i], top_r_b[i + 1], top_l_b[i + 1], top_l_b[i])
+		// Left & right beveled steel edges
+		sm_quad(&m, bot_l[i], bot_l[i + 1], bot_l_b[i + 1], bot_l_b[i])
+		sm_quad(&m, bot_r_b[i], bot_r_b[i + 1], bot_r[i + 1], bot_r[i])
+	}
+	// Close nose & tail tips cleanly
+	sm_quad(&m, bot_l[0], bot_r[0], top_r[0], top_l[0])
+	sm_quad(&m, top_l[nz], top_r[nz], bot_r[nz], bot_l[nz])
+
+	// Sculpted low-profile step-in bindings + angled heel highbacks at z = ±0.25 (zero boot clipping!)
+	for side in 0 ..< 2 {
+		zb := f32(0.25) if side == 0 else f32(-0.25)
+		// Baseplate sitting flush on top of deck (y=0.048..0.056)
+		bp := [2]Ring_Spec{
+			{Vec3{0.01, 0.048, zb}, 0.105, 0.082, 0.76, 0.90, 0.05, 0, 0, 1.0},
+			{Vec3{0.01, 0.058, zb}, 0.100, 0.078, 0.76, 0.90, 0.08, 0, 0, 1.0},
+		}
+		sm_loft_vertical(&m, bp[:], 10, false, true)
+		// Low-profile heel cup hugging boot heel cleanly (stays sleek even when flipped on Darkslide)
+		hb := [3]Ring_Spec{
+			{Vec3{-0.096, 0.058, zb}, 0.014, 0.068, 0.76, 0.86, 0.08, 0, 0, 1.0},
+			{Vec3{-0.106, 0.105, zb}, 0.013, 0.062, 0.76, 0.86, 0.11, 0, 0, 1.0},
+			{Vec3{-0.112, 0.135, zb}, 0.009, 0.048, 0.76, 0.86, 0.14, 0, 0, 1.0},
+		}
+		sm_loft_vertical(&m, hb[:], 8, true, true)
+	}
+
+	verts := collections.to_slice(&m.verts)
+	tris := collections.to_slice(&m.tris)
+	norms := collections.array_make(Vec3, len(verts), alloc)
+	defer collections.destroy(&norms)
+	for _ in 0 ..< len(verts) do _ = collections.append(&norms, Vec3{})
+	ns := collections.to_slice(&norms)
+	for t in tris {
+		ab := geometry.vec3_sub(verts[t.b].pos, verts[t.a].pos)
+		ac := geometry.vec3_sub(verts[t.c].pos, verts[t.a].pos)
+		fn := geometry.vec3_cross(ab, ac)
+		ns[t.a] = geometry.vec3_add(ns[t.a], fn)
+		ns[t.b] = geometry.vec3_add(ns[t.b], fn)
+		ns[t.c] = geometry.vec3_add(ns[t.c], fn)
+	}
+	for i in 0 ..< len(ns) {
+		if geometry.vec3_length(ns[i]) > 1e-6 do ns[i] = geometry.vec3_normalize(ns[i])
+		else do ns[i] = Vec3{0, 1, 0}
+	}
+
+	ob := strings.builder_make(32768, alloc)
+	defer strings.destroy(&ob)
+	_, _ = format.write(&ob, "# Vitesse sculpted twin-tip snowboard (generated by tools/gen_assets.fm)\no board\n")
+	for v in verts {
+		_, _ = format.write(&ob, "v {:.4} {:.4} {:.4}\n", v.pos.x, v.pos.y, v.pos.z)
+	}
+	for v in verts {
+		_, _ = format.write(&ob, "vt {:.4} {:.4}\n", v.u, v.v)
+	}
+	for n in ns {
+		_, _ = format.write(&ob, "vn {:.4} {:.4} {:.4}\n", n.x, n.y, n.z)
+	}
+	for t in tris {
+		a1, b1, c1 := t.a + 1, t.b + 1, t.c + 1
+		_, _ = format.write(&ob, "f {}/{}/{} {}/{}/{} {}/{}/{}\n", a1, a1, a1, b1, b1, b1, c1, c1, c1)
+	}
+	p_buf: [256]u8
+	p, _ := format.to_buffer(p_buf[:], "{}/board.obj", out_dir)
+	_ = os.write_entire_file(p, transmute([]u8)strings.to_string(&ob))
+	format.println("OBJ board: {} verts, {} tris -> {}", len(verts), len(tris), p)
+}
+
 main :: proc() -> int {
 	push_context(allocator = os.heap_allocator()) {
 		out_dir := "assets/models"
@@ -511,7 +1379,10 @@ main :: proc() -> int {
 		build_chalet(out_dir)
 		build_lift_cabin(out_dir)
 		build_pine(out_dir)
-		format.println("All sculpted .obj world assets generated in pure Formula.")
+		build_rider_atlas("assets/rider_atlas.png")
+		build_rider_skinned(out_dir)
+		build_board(out_dir)
+		format.println("All sculpted .obj, .skin, and .png assets generated in pure Formula.")
 	}
 	return 0
 }
