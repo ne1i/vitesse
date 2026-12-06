@@ -551,6 +551,30 @@ test_files :: proc() {
 	print_line(s2)
 }
 
+test_official_tracks_and_themes :: proc() {
+	fmt_buf: [256]u8
+	for i in 0 ..< game.MENU_TRACK_COUNT {
+		game.MENU_TRACKS[i].builder()
+		s1, _ := format.to_buffer(fmt_buf[:], "piste {} : bornes (n={})", i + 1, game.track_state.sample_count)
+		check_cond(game.track_state.sample_count > 100 && game.track_state.sample_count <= game.MAX_SAMPLES, s1)
+		s2, _ := format.to_buffer(fmt_buf[:], "piste {} : arrivee", i + 1)
+		check_cond(game.track_state.finish_s > game.track_state.start_s && int(game.track_state.finish_s) < game.track_state.sample_count, s2)
+		s3, _ := format.to_buffer(fmt_buf[:], "piste {} : objets/tremplins/reprises", i + 1)
+		check_cond(game.track_state.object_count <= game.MAX_OBJECTS && game.track_state.lip_count <= game.MAX_LIPS && game.track_state.respawn_count <= game.MAX_RESPAWNS, s3)
+	}
+	err_buf: [256]u8
+	new_themes := [2]game.Theme_Kind{.Volcan, .Glacier}
+	for theme in new_themes {
+		game.level_new(lv_a)
+		lv_a.theme = theme
+		lv_a.floating = theme == .Glacier
+		round_trip(lv_a, game.level_theme_word(theme))
+		na := game.level_serialize(lv_a, buf_a)
+		ok, _ := game.level_parse(lv_b, string(buf_a[:na]), err_buf[:])
+		check_cond(ok && lv_b.theme == theme, game.level_theme_word(theme))
+	}
+}
+
 main :: proc() -> int {
 	push_context(allocator = os.heap_allocator()) {
 		return run_tests()
@@ -587,6 +611,7 @@ run_tests :: proc() -> int {
 	test_edit()
 	test_track1()
 	test_files()
+	test_official_tracks_and_themes()
 
 	out_buf: [128]u8
 	s, _ := format.to_buffer(out_buf[:], "{} verifications, {} echec(s)", checks, fails)

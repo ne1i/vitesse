@@ -128,22 +128,22 @@ ed_alt :: proc() -> bool { return rl.IsKeyDown(rl.KEY_LEFT_ALT) || rl.IsKeyDown(
 ed_kp :: proc(k: i32) -> bool { return rl.IsKeyPressed(k) }
 ed_kpr :: proc(k: i32) -> bool { return rl.IsKeyPressed(k) || rl.IsKeyPressedRepeat(k) }
 
-ed_piece_color :: proc "contextless" (kind: Piece_Kind) -> rl.Color {
-	switch kind {
-	case .Segment: return rl.Color{64, 118, 206, 255}
-	case .Jump:    return rl.Color{240, 128, 28, 255}
-	case .Gap:     return rl.Color{168, 48, 72, 255}
-	case .Rollers: return rl.Color{60, 158, 88, 255}
-	case .Respawn: return rl.Color{150, 86, 210, 255}
-	}
-	return rl.Color{130, 140, 160, 255}
+ED_PIECE_COLORS :: [Piece_Kind]rl.Color{
+	.Segment = {64, 118, 206, 255},
+	.Jump    = {240, 128, 28, 255},
+	.Gap     = {168, 48, 72, 255},
+	.Rollers = {60, 158, 88, 255},
+	.Respawn = {150, 86, 210, 255},
 }
 
-ed_obj_color :: proc "contextless" (kind: Level_Object_Kind) -> rl.Color {
-	if kind == .Pad do return rl.Color{0, 210, 255, 255}
-	if kind == .Rock do return rl.Color{170, 150, 140, 255}
-	return rl.Color{40, 190, 90, 255}
+ED_OBJ_COLORS :: [Level_Object_Kind]rl.Color{
+	.Pad  = {0, 210, 255, 255},
+	.Rock = {170, 150, 140, 255},
+	.Tree = {40, 190, 90, 255},
 }
+
+ed_piece_color :: proc "contextless" (kind: Piece_Kind) -> rl.Color { return ED_PIECE_COLORS[kind] }
+ed_obj_color   :: proc "contextless" (kind: Level_Object_Kind) -> rl.Color { return ED_OBJ_COLORS[kind] }
 
 ed_rect :: proc(r: rl.Rectangle, rad: f32, c: rl.Color) {
 	m := fmin_f32(r.width, r.height)
@@ -409,7 +409,7 @@ ed_focus :: proc(snap: bool) {
 	a := track_position_ground(s0, 0, 0)
 	b := track_position_ground(s1, 0, 0)
 	m := track_position_ground(sm, 0, 0)
-	ed_tgt_goal = rl.vector3_scale(rl.vector3_add(rl.vector3_add(a, b), rl.vector3_scale(m, 2.0)), 0.25)
+	ed_tgt_goal = v3_scale(v3_add(v3_add(a, b), v3_scale(m, 2.0)), 0.25)
 	ext := fmax_f32(rl.vector3_distance(a, b), 2.0 * fmax_f32(rl.vector3_distance(a, m), rl.vector3_distance(b, m)))
 	ed_dist_goal = clamp_f32(ext * 0.8 + 26.0, 40.0, 900.0)
 	yaw := sample_at(sm).psi + 0.5
@@ -425,7 +425,7 @@ ed_focus :: proc(snap: bool) {
 
 ed_cam_step :: proc(dt: f32) {
 	k := 1.0 - math.exp(-dt * 8.0)
-	ed_tgt = rl.vector3_lerp(ed_tgt, ed_tgt_goal, k)
+	ed_tgt = v3_lerp(ed_tgt, ed_tgt_goal, k)
 	ed_dist += (ed_dist_goal - ed_dist) * k
 	ed_yaw += (ed_yaw_goal - ed_yaw) * k
 	ed_pitch += (ed_pitch_goal - ed_pitch) * k
@@ -1662,8 +1662,8 @@ ed_mouse_3d :: proc() {
 		sc := ed_dist * 0.0016
 		fwd := v3(math.sin(ed_yaw), 0.0, math.cos(ed_yaw))
 		right := v3(-math.cos(ed_yaw), 0.0, math.sin(ed_yaw))
-		mv := rl.vector3_add(rl.vector3_scale(right, -d.x * sc), rl.vector3_scale(fwd, d.y * sc / fmax_f32(0.3, math.sin(ed_pitch))))
-		ed_tgt = rl.vector3_add(ed_tgt, mv)
+		mv := v3_add(v3_scale(right, -d.x * sc), v3_scale(fwd, d.y * sc / fmax_f32(0.3, math.sin(ed_pitch))))
+		ed_tgt = v3_add(ed_tgt, mv)
 		s := ed_nearest_s(ed_tgt)
 		ed_tgt.y += (track_height(s) - ed_tgt.y) * 0.15
 		ed_tgt_goal = ed_tgt
@@ -1886,9 +1886,9 @@ ed_draw_3d :: proc() {
 		if s > f32(track_state.sample_count - 2) do continue
 		b := track_position(s, -half_width(s) - 1.0, track_height(s))
 		rl.DrawCylinder(b, 0.15, 0.15, 5.0, 5, rl.Color{230, 230, 240, 255})
-		t := rl.vector3_add(b, v3(0, 5, 0))
-		t2 := rl.vector3_add(b, v3(0, 3.6, 0))
-		f := rl.vector3_add(rl.vector3_add(b, v3(0, 4.3, 0)), rl.vector3_scale(track_direction(sample_at(s).psi), 2.0))
+		t := v3_add(b, v3(0, 5, 0))
+		t2 := v3_add(b, v3(0, 3.6, 0))
+		f := v3_add(v3_add(b, v3(0, 4.3, 0)), v3_scale(track_direction(sample_at(s).psi), 2.0))
 		rl.DrawTriangle3D(t, t2, f, ed_piece_color(.Respawn))
 	}
 	if ed_hover_piece >= -1 && ed_hover_piece != ed_sel && ed_drag == .None {
@@ -1919,7 +1919,7 @@ ed_draw_3d :: proc() {
 			rl.DrawCylinder(b, 0.55, 1.1, 1.4, 7, c)
 		} else {
 			rl.DrawCylinder(b, 0.3, 0.4, 1.5, 6, c)
-			rl.DrawCylinder(rl.vector3_add(b, v3(0, 1.2, 0)), 0.0, 2.6, 6.0, 8, c)
+			rl.DrawCylinder(v3_add(b, v3(0, 1.2, 0)), 0.0, 2.6, 6.0, 8, c)
 		}
 		rl.DrawCylinderWires(b, 2.2, 2.2, 0.1, 16, c)
 	}

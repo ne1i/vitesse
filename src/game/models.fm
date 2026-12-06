@@ -1,0 +1,399 @@
+#module game
+
+// Handcrafted flat-shaded procedural 3D world models and 12 fps stop-motion helpers.
+// All meshes are built once at startup using Mesh_Builder and uploaded to VRAM.
+
+#import "std:math"
+rl :: #import "../raylib"
+
+World_Model :: enum i32 {
+	Pine            = 0,
+	Rock            = 1,
+	Cactus          = 2,
+	Mesa            = 3,
+	Islet           = 4,
+	Crystal         = 5,
+	Snowman_Body    = 6,
+	Snowman_Arm     = 7,
+	Windmill_Tower  = 8,
+	Windmill_Blades = 9,
+	Lantern         = 10,
+	Lava_Spire      = 11,
+	Ice_Spire       = 12,
+	Eq_Block        = 13,
+	Pennant         = 14,
+	Boost_Chevron   = 15,
+	Scarf_Link      = 16,
+}
+
+WORLD_MODEL_COUNT :: 17
+
+world_meshes: [World_Model]rl.Mesh
+world_prop_material: rl.Material
+world_models_loaded: bool
+
+// ---------------------------------------------------------------- Stop-Motion Clock
+
+// Quantizes continuous time onto the 12 fps stop-motion grid when enabled.
+sm_time :: proc "contextless" (t: f32) -> f32 {
+	if !stop_motion_enabled do return t
+	return math.floor(t * STOP_MOTION_FPS) / STOP_MOTION_FPS
+}
+
+sm_frame :: proc "contextless" (t: f32) -> u32 {
+	return u32(fmax_f32(0.0, math.floor(t * STOP_MOTION_FPS)))
+}
+
+// Deterministic hash in [-1, 1] for subtle handcrafted per-frame stop-motion jitter.
+sm_jitter :: proc "contextless" (frame: u32, salt: u32) -> f32 {
+	if !stop_motion_enabled do return 0.0
+	x := (frame * 747796405 + salt * 2891336453 + 277803737)
+	x = ((x >> ((x >> 28) + 4)) ~ x) * 277803737
+	x = (x >> 22) ~ x
+	return f32(x & 0xFFFF) / 32767.5 - 1.0
+}
+
+// Quantizes a continuous animation value to discrete stop-motion steps.
+sm_quant :: proc "contextless" (v: f32, steps: f32) -> f32 {
+	if !stop_motion_enabled do return v
+	return math.floor(v * steps + 0.5) / steps
+}
+
+// ---------------------------------------------------------------- Mesh Primitives
+
+// Uploads a Mesh_Builder into a GPU Mesh and clears temporary builder fields.
+mb_upload :: proc(mb: ^Mesh_Builder) -> rl.Mesh {
+	mesh: rl.Mesh
+	mesh.vertexCount = i32(mb.count)
+	mesh.triangleCount = i32(mb.count / 3)
+	mesh.vertices = mb.vertices
+	mesh.colors = mb.colors
+	rl.UploadMesh(&mesh, false)
+	mb^ = {}
+	return mesh
+}
+
+// Faceted prism/frustum with optional top/bottom caps and deterministic clay jitter.
+mb_prism :: proc(
+	mb: ^Mesh_Builder,
+	center: rl.Vector3,
+	r_bot: f32,
+	r_top: f32,
+	height: f32,
+	sides: int,
+	yaw: f32,
+	col: rl.Color,
+	jitter: f32 = 0.0,
+	seed: u32 = 1,
+) {
+	y0 := center.y
+	y1 := center.y + height
+	step := 2.0 * f32(math.PI) / f32(sides)
+	for i in 0 ..< sides {
+		a0 := yaw + f32(i) * step
+		a1 := yaw + f32((i + 1) % sides) * step
+		j0 := 1.0 + jitter * sm_jitter(seed + u32(i), 11)
+		j1 := 1.0 + jitter * sm_jitter(seed + u32((i + 1) % sides), 11)
+		k0 := 1.0 + jitter * sm_jitter(seed + u32(i), 23)
+		k1 := 1.0 + jitter * sm_jitter(seed + u32((i + 1) % sides), 23)
+
+		b0 := v3(center.x + math.cos(a0) * r_bot * j0, y0, center.z + math.sin(a0) * r_bot * j0)
+		b1 := v3(center.x + math.cos(a1) * r_bot * j1, y0, center.z + math.sin(a1) * r_bot * j1)
+		t0 := v3(center.x + math.cos(a0) * r_top * k0, y1, center.z + math.sin(a0) * r_top * k0)
+		t1 := v3(center.x + math.cos(a1) * r_top * k1, y1, center.z + math.sin(a1) * r_top * k1)
+
+		if r_top > 0.001 && r_bot > 0.001 {
+			mesh_builder_quad(mb, b0, b1, t1, t0, col, -1.0)
+		} else if r_bot > 0.001 {
+			mesh_builder_triangle(mb, b0, b1, v3(center.x, y1, center.z), col, -1.0)
+		} else if r_top > 0.001 {
+			mesh_builder_triangle(mb, v3(center.x, y0, center.z), t1, t0, col, -1.0)
+		}
+
+		if r_top > 0.001 {
+			mesh_builder_triangle(mb, v3(center.x, y1, center.z), t0, t1, col, 0.96)
+		}
+		if r_bot > 0.001 {
+			mesh_builder_triangle(mb, v3(center.x, y0, center.z), b1, b0, col, 0.56)
+		}
+	}
+}
+
+// Faceted box centered in XZ, sitting on center.y .. center.y + h.
+mb_box :: proc(mb: ^Mesh_Builder, center: rl.Vector3, sx: f32, sy: f32, sz: f32, col: rl.Color) {
+	hx := sx * 0.5
+	hz := sz * 0.5
+	x0, x1 := center.x - hx, center.x + hx
+	y0, y1 := center.y, center.y + sy
+	z0, z1 := center.z - hz, center.z + hz
+	mesh_builder_quad(mb, v3(x0, y0, z1), v3(x1, y0, z1), v3(x1, y1, z1), v3(x0, y1, z1), col, -1.0)
+	mesh_builder_quad(mb, v3(x1, y0, z0), v3(x0, y0, z0), v3(x0, y1, z0), v3(x1, y1, z0), col, -1.0)
+	mesh_builder_quad(mb, v3(x0, y0, z0), v3(x0, y0, z1), v3(x0, y1, z1), v3(x0, y1, z0), col, -1.0)
+	mesh_builder_quad(mb, v3(x1, y0, z1), v3(x1, y0, z0), v3(x1, y1, z0), v3(x1, y1, z1), col, -1.0)
+	mesh_builder_quad(mb, v3(x0, y1, z1), v3(x1, y1, z1), v3(x1, y1, z0), v3(x0, y1, z0), col, 0.98)
+	mesh_builder_quad(mb, v3(x0, y0, z0), v3(x1, y0, z0), v3(x1, y0, z1), v3(x0, y0, z1), col, 0.55)
+}
+
+// Faceted low-poly sphere (3-band clay ball) centered at center.
+mb_clay_ball :: proc(mb: ^Mesh_Builder, center: rl.Vector3, r: f32, col: rl.Color, seed: u32) {
+	mb_prism(mb, v3(center.x, center.y - r, center.z), 0.0, r * 0.84, r * 0.55, 7, 0.2, col, 0.06, seed)
+	mb_prism(mb, v3(center.x, center.y - r * 0.45, center.z), r * 0.84, r * 0.84, r * 0.90, 7, 0.2, col, 0.06, seed + 7)
+	mb_prism(mb, v3(center.x, center.y + r * 0.45, center.z), r * 0.84, 0.0, r * 0.55, 7, 0.2, col, 0.06, seed + 19)
+}
+
+// ---------------------------------------------------------------- Model Builders
+
+build_pine_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	// Gnarled trunk
+	mb_prism(&mb, v3(0, 0, 0), 0.42, 0.26, 1.5, 6, 0.1, rl.Color{104, 68, 44, 255}, 0.08, 10)
+	// Three faceted foliage tiers (neutral white-green so colDiffuse tints cleanly)
+	mb_prism(&mb, v3(0.05, 1.1, -0.04), 2.55, 0.60, 2.7, 7, 0.0, rl.Color{215, 232, 220, 255}, 0.10, 20)
+	mb_prism(&mb, v3(-0.04, 3.0, 0.05), 1.95, 0.42, 2.4, 7, 0.45, rl.Color{235, 246, 238, 255}, 0.10, 30)
+	mb_prism(&mb, v3(0.02, 4.7, 0.0), 1.30, 0.0, 2.2, 6, 0.9, rl.Color{248, 252, 250, 255}, 0.08, 40)
+	// Snow-dusted cap tip
+	mb_prism(&mb, v3(0.02, 5.75, 0.0), 0.68, 0.0, 1.2, 6, 0.9, rl.Color{255, 255, 255, 255}, 0.04, 45)
+	return mb_upload(&mb)
+}
+
+build_rock_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	// Multi-faceted sculpted clay boulder (main body + asymmetric shoulder peaks)
+	mb_prism(&mb, v3(0, -0.15, 0), 1.12, 0.78, 0.85, 7, 0.2, rl.Color{226, 226, 232, 255}, 0.16, 51)
+	mb_prism(&mb, v3(0.06, 0.68, -0.04), 0.76, 0.15, 0.62, 6, 0.7, rl.Color{246, 246, 252, 255}, 0.18, 63)
+	mb_prism(&mb, v3(-0.42, -0.1, 0.28), 0.58, 0.12, 0.78, 5, 1.1, rl.Color{202, 202, 210, 255}, 0.14, 77)
+	mb_prism(&mb, v3(0.45, -0.1, -0.25), 0.52, 0.18, 0.66, 5, 0.4, rl.Color{212, 212, 220, 255}, 0.14, 89)
+	return mb_upload(&mb)
+}
+
+build_cactus_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	base := rl.Color{218, 242, 214, 255}
+	arm := rl.Color{194, 226, 190, 255}
+	// Main ribbed trunk
+	mb_prism(&mb, v3(0, 0, 0), 0.42, 0.36, 3.6, 8, 0.0, base, 0.07, 101)
+	mb_prism(&mb, v3(0, 3.6, 0), 0.36, 0.0, 0.35, 8, 0.0, base, 0.04, 102)
+	// Right arm
+	mb_box(&mb, v3(0.55, 1.65, 0), 0.85, 0.38, 0.38, arm)
+	mb_prism(&mb, v3(0.95, 1.85, 0), 0.24, 0.22, 1.35, 7, 0.3, arm, 0.05, 103)
+	mb_prism(&mb, v3(0.95, 3.20, 0), 0.22, 0.0, 0.24, 7, 0.3, rl.Color{255, 145, 165, 255}, 0.03, 104)
+	// Left arm
+	mb_box(&mb, v3(-0.50, 2.25, 0.12), 0.78, 0.34, 0.34, arm)
+	mb_prism(&mb, v3(-0.86, 2.42, 0.12), 0.21, 0.19, 1.05, 7, 0.6, arm, 0.05, 105)
+	mb_prism(&mb, v3(-0.86, 3.47, 0.12), 0.19, 0.0, 0.22, 7, 0.6, rl.Color{255, 215, 90, 255}, 0.03, 106)
+	return mb_upload(&mb)
+}
+
+build_mesa_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	mb_prism(&mb, v3(0, 0, 0), 11.5, 9.2, 13.0, 8, 0.15, rl.Color{216, 206, 198, 255}, 0.12, 121)
+	mb_prism(&mb, v3(0.4, 13.0, -0.3), 8.6, 7.6, 11.0, 8, 0.4, rl.Color{240, 232, 224, 255}, 0.10, 131)
+	mb_prism(&mb, v3(0.4, 24.0, -0.3), 7.4, 6.8, 2.8, 7, 0.6, rl.Color{255, 248, 238, 255}, 0.06, 141)
+	return mb_upload(&mb)
+}
+
+build_islet_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	// Floating earth keel
+	mb_prism(&mb, v3(0, -6.2, 0), 0.0, 3.9, 6.2, 7, 0.3, rl.Color{132, 98, 78, 255}, 0.14, 151)
+	// Grassy top cap (tinted by colDiffuse)
+	mb_prism(&mb, v3(0, 0.0, 0), 4.1, 3.9, 0.9, 7, 0.3, rl.Color{235, 248, 230, 255}, 0.06, 159)
+	// Miniature tree on top
+	mb_prism(&mb, v3(1.1, 0.9, 0.4), 0.18, 0.12, 0.7, 5, 0.0, rl.Color{96, 62, 42, 255}, 0.04, 162)
+	mb_prism(&mb, v3(1.1, 1.4, 0.4), 1.25, 0.0, 2.5, 6, 0.2, rl.Color{46, 128, 76, 255}, 0.08, 165)
+	return mb_upload(&mb)
+}
+
+build_crystal_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	// Central tall faceted prism + 2 side crystal shards
+	mb_prism(&mb, v3(0, -1.9, 0), 0.0, 0.95, 1.9, 5, 0.1, rl.Color{185, 200, 220, 255}, 0.06, 171)
+	mb_prism(&mb, v3(0, 0.0, 0), 0.95, 0.0, 3.1, 5, 0.1, rl.Color{252, 255, 255, 255}, 0.06, 172)
+	mb_prism(&mb, v3(0.75, -0.7, 0.35), 0.0, 0.48, 1.2, 5, 0.7, rl.Color{195, 215, 235, 255}, 0.05, 173)
+	mb_prism(&mb, v3(0.75, 0.5, 0.35), 0.48, 0.0, 1.8, 5, 0.7, rl.Color{245, 250, 255, 255}, 0.05, 174)
+	mb_prism(&mb, v3(-0.68, -0.9, -0.30), 0.0, 0.42, 1.1, 5, 1.3, rl.Color{180, 200, 225, 255}, 0.05, 175)
+	mb_prism(&mb, v3(-0.68, 0.2, -0.30), 0.42, 0.0, 1.5, 5, 1.3, rl.Color{238, 246, 255, 255}, 0.05, 176)
+	return mb_upload(&mb)
+}
+
+build_snowman_body_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	snow := rl.Color{244, 248, 255, 255}
+	coal := rl.Color{32, 36, 44, 255}
+	scarf := rl.Color{228, 48, 42, 255}
+	hat := rl.Color{38, 86, 188, 255}
+	// Three stacked clay snowballs
+	mb_clay_ball(&mb, v3(0, 0.85, 0), 0.92, snow, 201)
+	mb_clay_ball(&mb, v3(0, 2.05, 0), 0.68, snow, 209)
+	mb_clay_ball(&mb, v3(0, 2.98, 0), 0.46, snow, 217)
+	// Red clay scarf ring + dangling tail
+	mb_prism(&mb, v3(0, 2.52, 0), 0.54, 0.52, 0.22, 8, 0.1, scarf, 0.04, 225)
+	mb_box(&mb, v3(0.32, 1.95, 0.38), 0.22, 0.68, 0.12, scarf)
+	// Carrot nose + coal eyes & buttons
+	mb_box(&mb, v3(0.0, 2.94, 0.56), 0.14, 0.14, 0.46, rl.Color{255, 128, 24, 255})
+	mb_box(&mb, v3(-0.16, 3.08, 0.42), 0.10, 0.10, 0.10, coal)
+	mb_box(&mb, v3(0.16, 3.08, 0.42), 0.10, 0.10, 0.10, coal)
+	mb_box(&mb, v3(0.0, 2.18, 0.64), 0.12, 0.12, 0.10, coal)
+	mb_box(&mb, v3(0.0, 1.86, 0.65), 0.12, 0.12, 0.10, coal)
+	// Blue beanie + pom-pom
+	mb_prism(&mb, v3(0, 3.28, 0), 0.50, 0.34, 0.38, 7, 0.2, hat, 0.04, 233)
+	mb_clay_ball(&mb, v3(0, 3.74, 0), 0.16, rl.Color{255, 224, 72, 255}, 241)
+	return mb_upload(&mb)
+}
+
+build_snowman_arm_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	wood := rl.Color{116, 74, 46, 255}
+	// Stick arm extending along +X with a small forked twig
+	mb_box(&mb, v3(0.55, -0.05, 0), 1.15, 0.10, 0.10, wood)
+	mb_box(&mb, v3(1.05, 0.05, 0.12), 0.28, 0.08, 0.08, wood)
+	mb_box(&mb, v3(1.05, 0.05, -0.12), 0.28, 0.08, 0.08, wood)
+	return mb_upload(&mb)
+}
+
+build_windmill_tower_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	wood := rl.Color{156, 102, 62, 255}
+	roof := rl.Color{188, 74, 44, 255}
+	// Tapered timber tower + red clay roof cap + hub box
+	mb_prism(&mb, v3(0, 0, 0), 1.35, 0.62, 5.2, 4, 0.785, wood, 0.04, 251)
+	mb_prism(&mb, v3(0, 5.2, 0), 0.78, 0.0, 0.85, 4, 0.785, roof, 0.03, 255)
+	mb_box(&mb, v3(0, 4.45, 0.55), 0.42, 0.42, 0.62, rl.Color{88, 56, 38, 255})
+	return mb_upload(&mb)
+}
+
+build_windmill_blades_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	sail := rl.Color{248, 236, 206, 255}
+	spar := rl.Color{118, 74, 44, 255}
+	// 4 windmill sails in XY plane around origin
+	mb_box(&mb, v3(0, 0.15, 0), 0.14, 2.35, 0.10, spar)
+	mb_box(&mb, v3(0.32, 0.55, 0.04), 0.56, 1.80, 0.06, sail)
+	mb_box(&mb, v3(0, -2.50, 0), 0.14, 2.35, 0.10, spar)
+	mb_box(&mb, v3(-0.32, -2.35, 0.04), 0.56, 1.80, 0.06, sail)
+	mb_box(&mb, v3(1.32, -0.07, 0), 2.35, 0.14, 0.10, spar)
+	mb_box(&mb, v3(1.45, -0.63, 0.04), 1.80, 0.56, 0.06, sail)
+	mb_box(&mb, v3(-1.32, -0.07, 0), 2.35, 0.14, 0.10, spar)
+	mb_box(&mb, v3(-1.45, 0.07, 0.04), 1.80, 0.56, 0.06, sail)
+	mb_box(&mb, v3(0, -0.18, 0.08), 0.36, 0.36, 0.24, rl.Color{198, 76, 44, 255})
+	return mb_upload(&mb)
+}
+
+build_lantern_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	frame := rl.Color{255, 224, 140, 255}
+	glow := rl.Color{255, 252, 235, 255}
+	// Origami sky lantern body + warm core + tassel
+	mb_prism(&mb, v3(0, 0.0, 0), 0.55, 0.95, 1.15, 6, 0.0, glow, 0.03, 271)
+	mb_prism(&mb, v3(0, 1.15, 0), 0.95, 0.45, 0.95, 6, 0.0, frame, 0.03, 272)
+	mb_prism(&mb, v3(0, 2.10, 0), 0.52, 0.0, 0.32, 6, 0.0, rl.Color{216, 86, 62, 255}, 0.02, 273)
+	mb_prism(&mb, v3(0, -0.65, 0), 0.10, 0.22, 0.65, 5, 0.2, rl.Color{236, 88, 66, 255}, 0.03, 274)
+	return mb_upload(&mb)
+}
+
+build_lava_spire_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	basalt := rl.Color{54, 46, 56, 255}
+	dark := rl.Color{38, 32, 42, 255}
+	magma := rl.Color{255, 128, 28, 255}
+	core := rl.Color{255, 228, 96, 255}
+	// Jagged obsidian monolith with glowing magma collar
+	mb_prism(&mb, v3(0, 0, 0), 1.95, 1.25, 3.8, 6, 0.2, dark, 0.16, 281)
+	mb_prism(&mb, v3(0.08, 3.6, -0.05), 1.28, 0.85, 0.75, 6, 0.4, magma, 0.10, 282)
+	mb_prism(&mb, v3(0.05, 4.3, 0.0), 0.92, 0.0, 3.9, 5, 0.5, basalt, 0.14, 283)
+	mb_prism(&mb, v3(-0.85, 0, 0.55), 0.82, 0.0, 3.2, 5, 1.1, dark, 0.14, 284)
+	mb_prism(&mb, v3(0.05, 7.6, 0.0), 0.35, 0.0, 0.9, 5, 0.5, core, 0.05, 285)
+	return mb_upload(&mb)
+}
+
+build_ice_spire_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	// Faceted glacier shard cluster with tapered underside keel so it looks great both grounded and floating
+	mb_prism(&mb, v3(0, -2.2, 0), 0.0, 1.35, 2.2, 5, 0.1, rl.Color{136, 198, 232, 255}, 0.12, 290)
+	mb_prism(&mb, v3(0, 0, 0), 1.35, 0.55, 4.6, 5, 0.1, rl.Color{212, 244, 255, 255}, 0.12, 291)
+	mb_prism(&mb, v3(0, 4.6, 0), 0.55, 0.0, 2.8, 5, 0.1, rl.Color{248, 255, 255, 255}, 0.08, 292)
+	mb_prism(&mb, v3(0.95, -1.0, 0.4), 0.0, 0.72, 1.0, 5, 0.9, rl.Color{140, 200, 235, 255}, 0.10, 295)
+	mb_prism(&mb, v3(0.95, 0, 0.4), 0.72, 0.0, 3.8, 5, 0.9, rl.Color{194, 236, 255, 255}, 0.10, 293)
+	mb_prism(&mb, v3(-0.85, -0.9, -0.45), 0.0, 0.65, 0.9, 5, 1.7, rl.Color{150, 208, 240, 255}, 0.10, 296)
+	mb_prism(&mb, v3(-0.85, 0, -0.45), 0.65, 0.0, 3.1, 5, 1.7, rl.Color{224, 248, 255, 255}, 0.10, 294)
+	return mb_upload(&mb)
+}
+
+build_eq_block_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	mb_box(&mb, v3(0, 0, 0), 1.8, 0.72, 1.8, rl.Color{255, 255, 255, 255})
+	return mb_upload(&mb)
+}
+
+build_pennant_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	// Triangular pennant flag extending along +X, thickness in Z
+	a := v3(0, 0.0, 0)
+	b := v3(0, 1.0, 0)
+	c := v3(2.2, 0.5, 0.12)
+	d := v3(2.2, 0.5, -0.12)
+	col := rl.Color{255, 255, 255, 255}
+	mesh_builder_triangle(&mb, a, b, c, col, 0.98)
+	mesh_builder_triangle(&mb, b, a, d, col, 0.85)
+	return mb_upload(&mb)
+}
+
+build_boost_chevron_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	col := rl.Color{255, 255, 255, 255}
+	// Raised beveled arrow prism pointing along +Z
+	tip := v3(0, 0.24, 1.15)
+	left := v3(-1.25, 0.04, -0.25)
+	right := v3(1.25, 0.04, -0.25)
+	notch := v3(0, 0.14, 0.25)
+	mesh_builder_triangle(&mb, tip, left, notch, col, 0.98)
+	mesh_builder_triangle(&mb, tip, notch, right, col, 0.90)
+	return mb_upload(&mb)
+}
+
+build_scarf_link_mesh :: proc() -> rl.Mesh {
+	mb: Mesh_Builder
+	// Tapered clay cloth link extending along -Z (trailing behind rider)
+	mb_box(&mb, v3(0, -0.02, -0.11), 0.16, 0.045, 0.22, rl.Color{255, 255, 255, 255})
+	return mb_upload(&mb)
+}
+
+load_world_models :: proc() {
+	if world_models_loaded do return
+	world_meshes[.Pine] = build_pine_mesh()
+	world_meshes[.Rock] = build_rock_mesh()
+	world_meshes[.Cactus] = build_cactus_mesh()
+	world_meshes[.Mesa] = build_mesa_mesh()
+	world_meshes[.Islet] = build_islet_mesh()
+	world_meshes[.Crystal] = build_crystal_mesh()
+	world_meshes[.Snowman_Body] = build_snowman_body_mesh()
+	world_meshes[.Snowman_Arm] = build_snowman_arm_mesh()
+	world_meshes[.Windmill_Tower] = build_windmill_tower_mesh()
+	world_meshes[.Windmill_Blades] = build_windmill_blades_mesh()
+	world_meshes[.Lantern] = build_lantern_mesh()
+	world_meshes[.Lava_Spire] = build_lava_spire_mesh()
+	world_meshes[.Ice_Spire] = build_ice_spire_mesh()
+	world_meshes[.Eq_Block] = build_eq_block_mesh()
+	world_meshes[.Pennant] = build_pennant_mesh()
+	world_meshes[.Boost_Chevron] = build_boost_chevron_mesh()
+	world_meshes[.Scarf_Link] = build_scarf_link_mesh()
+
+	world_prop_material = rl.LoadMaterialDefault()
+	world_prop_material.shader = fog_shader
+	world_models_loaded = true
+}
+
+draw_world_mesh :: proc(kind: World_Model, transform: rl.Matrix, tint: rl.Color) {
+	if !world_models_loaded do return
+	world_prop_material.maps[rl.MATERIAL_MAP_DIFFUSE].color = tint
+	rl.DrawMesh(world_meshes[kind], world_prop_material, transform)
+}
+
+// Helper: compose Scale -> RotateXYZ -> Translate matrix for world props.
+prop_matrix :: proc "contextless" (pos: rl.Vector3, yaw: f32, pitch: f32, roll: f32, scale: rl.Vector3) -> rl.Matrix {
+	m := rl.matrix_scale(scale.x, scale.y, scale.z)
+	if roll != 0.0 do m = rl.matrix_multiply(m, rl.matrix_rotate_z(roll))
+	if pitch != 0.0 do m = rl.matrix_multiply(m, rl.matrix_rotate_x(pitch))
+	if yaw != 0.0 do m = rl.matrix_multiply(m, rl.matrix_rotate_y(yaw))
+	return rl.matrix_multiply(m, rl.matrix_translate(pos.x, pos.y, pos.z))
+}

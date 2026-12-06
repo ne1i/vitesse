@@ -48,6 +48,26 @@ THEMES :: [Theme_Kind]Theme{
 		spray = {120, 255, 255, 255}, part = {130, 255, 255, 220},
 		part_fall = 0.0, keel = 1.6, sun = true, sun_stripes = true, sun1 = {255, 210, 80, 255}, sun2 = {255, 50, 170, 255}, arches = true,
 	},
+	.Volcan = {
+		sky_top = {32, 10, 14, 255}, sky_bottom = {82, 22, 12, 255}, fog = {115, 36, 20, 255}, fog_density = 1.0 / 540.0,
+		main1 = {48, 42, 46, 255}, main2 = {38, 33, 38, 255}, mark = {110, 56, 36, 255}, dash = {255, 118, 28, 255},
+		stripe1 = {255, 86, 18, 255}, stripe2 = {255, 212, 72, 255}, edge = {76, 40, 32, 255},
+		bank1 = {58, 34, 30, 255}, bank2 = {74, 42, 34, 255}, terr1 = {44, 28, 28, 255}, terr2 = {36, 22, 24, 255},
+		side = {64, 30, 24, 255}, under = {34, 16, 16, 255}, abyss = {190, 48, 12, 255},
+		rock = {52, 46, 54, 255}, rock_line = {255, 110, 24, 255}, obst1 = {255, 96, 20, 255}, obst2 = {255, 188, 48, 255},
+		spray = {255, 164, 72, 255}, part = {255, 150, 48, 220},
+		part_fall = 1.1, keel = 5.5, sun = true, sun_stripes = false, sun1 = {255, 130, 38, 255}, sun2 = {180, 24, 12, 255}, arches = false,
+	},
+	.Glacier = {
+		sky_top = {14, 28, 64, 255}, sky_bottom = {36, 98, 136, 255}, fog = {76, 164, 198, 255}, fog_density = 1.0 / 600.0,
+		main1 = {196, 238, 255, 255}, main2 = {166, 222, 248, 255}, mark = {92, 166, 212, 255}, dash = {120, 255, 212, 255},
+		stripe1 = {64, 232, 218, 255}, stripe2 = {240, 252, 255, 255}, edge = {132, 204, 238, 255},
+		bank1 = {136, 196, 228, 255}, bank2 = {164, 216, 242, 255}, terr1 = {112, 174, 210, 255}, terr2 = {98, 160, 198, 255},
+		side = {78, 148, 194, 255}, under = {44, 96, 144, 255}, abyss = {24, 58, 102, 255},
+		rock = {116, 188, 224, 255}, rock_line = {232, 252, 255, 255}, obst1 = {96, 244, 224, 255}, obst2 = {164, 142, 255, 255},
+		spray = {215, 248, 255, 255}, part = {160, 255, 235, 215},
+		part_fall = -0.8, keel = 8.0, sun = true, sun_stripes = false, sun1 = {170, 255, 230, 255}, sun2 = {120, 140, 255, 255}, arches = false,
+	},
 }
 
 fog_shader: rl.Shader
@@ -320,9 +340,9 @@ mesh_builder_triangle :: proc(mb: ^Mesh_Builder, a: rl.Vector3, b: rl.Vector3, c
 	light := shade
 	if light < 0.0 {
 		light_dir :: rl.Vector3{0.3405, 0.8513, 0.5108}
-		normal := rl.vector3_normalize(rl.vector3_cross(rl.vector3_subtract(c, a), rl.vector3_subtract(b, a)))
+		normal := v3_norm(v3_cross(v3_sub(c, a), v3_sub(b, a)))
 		if normal.y < 0.0 do normal = rl.vector3_negate(normal)
-		light = 0.62 + 0.38 * fmax_f32(0.0, rl.vector3_dot(normal, light_dir))
+		light = 0.62 + 0.38 * fmax_f32(0.0, v3_dot(normal, light_dir))
 	}
 	rgba := [4]u8{
 		u8(fmin_f32(255.0, f32(col.r) * light)),
@@ -549,13 +569,31 @@ builder_finish :: proc(seed: u32) {
 						item.kind = .Mesa
 						item.color = rl.Color{u8(170 + g), u8(98 + g / 2), 60, 255}
 						item.scale = frange(0.8, 1.5)
+					} else if off < 14.0 && frand() < 0.14 {
+						item.kind = .Windmill
+						item.color = rl.Color{u8(190 + g), u8(146 + g / 2), 96, 255}
+						item.scale = frange(0.9, 1.25)
 					} else {
 						item.kind = .Cactus
 						item.color = rl.Color{u8(50 + g / 2), u8(112 + g), 58, 255}
 					}
+				} else if track_state.theme == .Volcan {
+					item.kind = .LavaSpire
+					item.color = theme.obst1 if frand() < 0.6 else theme.obst2
+					item.scale = frange(0.9, 2.2)
+				} else if track_state.theme == .Glacier {
+					item.kind = .IceSpire
+					item.color = theme.obst1 if frand() < 0.65 else theme.obst2
+					item.scale = frange(0.8, 2.0)
 				} else {
-					item.kind = .Pine
-					item.color = rl.Color{u8(30 + g / 2), u8(75 + g), u8(60 + g / 2), 255}
+					if off < 12.0 && frand() < 0.14 {
+						item.kind = .Snowman
+						item.color = rl.Color{242, 246, 255, 255}
+						item.scale = frange(0.95, 1.25)
+					} else {
+						item.kind = .Pine
+						item.color = rl.Color{u8(30 + g / 2), u8(75 + g), u8(60 + g / 2), 255}
+					}
 				}
 			}
 			s += frange(2.5, 6.0)
@@ -577,18 +615,38 @@ builder_finish :: proc(seed: u32) {
 				item.hit = false
 				hw := sm.w * 0.5
 				if track_state.theme == .Neon {
-					item.kind = .Pillar
-					item.x = f32(side) * (hw + frange(7.0, 75.0))
-					item.scale = frange(40.0, 110.0)
-					item.pos = track_position(s, item.x, sm.h - frange(30.0, 80.0))
+					if frand() < 0.25 {
+						item.kind = .EqTower
+						item.x = f32(side) * (hw + frange(6.0, 28.0))
+						item.scale = frange(1.2, 2.4)
+						item.pos = track_position(s, item.x, sm.h - frange(2.0, 8.0))
+					} else {
+						item.kind = .Pillar
+						item.x = f32(side) * (hw + frange(7.0, 75.0))
+						item.scale = frange(40.0, 110.0)
+						item.pos = track_position(s, item.x, sm.h - frange(30.0, 80.0))
+					}
 					item.color = theme.obst1 if frand() < 0.5 else theme.obst2
+				} else if track_state.theme == .Volcan {
+					item.kind = .LavaSpire
+					item.x = f32(side) * (hw + frange(9.0, 58.0))
+					item.scale = frange(1.5, 3.8)
+					item.pos = track_position(s, item.x, sm.h - frange(14.0, 34.0))
+					item.color = theme.obst1 if frand() < 0.6 else theme.obst2
+				} else if track_state.theme == .Glacier {
+					item.kind = .IceSpire
+					item.x = f32(side) * (hw + frange(8.0, 54.0))
+					item.scale = frange(1.2, 3.0)
+					item.pos = track_position(s, item.x, sm.h + frange(-24.0, 10.0))
+					item.color = theme.obst1 if frand() < 0.6 else theme.obst2
 				} else {
-					item.kind = .Crystal if frand() < 0.3 else .Islet
-					item.x = f32(side) * (hw + frange(12.0, 95.0))
-					item.scale = frange(1.0, 2.6) if item.kind == .Crystal else frange(1.5, 5.5)
-					item.pos = track_position(s, item.x, sm.h + frange(-60.0, 22.0))
+					r := frand()
+					item.kind = .Lantern if r < 0.22 else (.Crystal if r < 0.52 else .Islet)
+					item.x = f32(side) * (hw + (frange(6.0, 24.0) if item.kind == .Lantern else frange(12.0, 95.0)))
+					item.scale = frange(1.0, 1.8) if item.kind == .Lantern else (frange(1.0, 2.6) if item.kind == .Crystal else frange(1.5, 5.5))
+					item.pos = track_position(s, item.x, sm.h + (frange(2.0, 14.0) if item.kind == .Lantern else frange(-60.0, 22.0)))
 					g := int(frange(0.0, 40.0))
-					if item.kind == .Crystal {
+					if item.kind == .Crystal || item.kind == .Lantern {
 						item.color = theme.obst1 if frand() < 0.5 else theme.obst2
 					} else {
 						item.color = rl.Color{u8(96 + g / 2), u8(180 + g / 2), 84, 255}

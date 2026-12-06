@@ -1,6 +1,7 @@
 #module game
 
-// 3D world rendering: track mesh, scenery, gates, obstacles, particles, rider, and ghost.
+// 3D world rendering: track mesh, handcrafted stop-motion scenery props, gates,
+// obstacles, particles, rider, and ghost.
 
 #import "std:math"
 rl :: #import "../raylib"
@@ -10,9 +11,10 @@ quad_3d :: proc(a: rl.Vector3, b: rl.Vector3, c: rl.Vector3, d: rl.Vector3, colo
 	rl.DrawTriangle3D(a, c, d, color)
 }
 
-draw_gate :: proc(s: f32, color1: rl.Color, color2: rl.Color, checker: bool) {
+draw_gate :: proc(s: f32, color1: rl.Color, color2: rl.Color, checker: bool, t_sm: f32) {
 	hw := half_width(s) + 0.5
 	h := track_height(s)
+	sm := sample_at(s)
 	rl.DrawCylinder(track_position(s, -hw, h), 0.25, 0.25, 7.5, 6, color1)
 	rl.DrawCylinder(track_position(s, hw, h), 0.25, 0.25, 7.5, 6, color1)
 	n := 12 if checker else 1
@@ -25,46 +27,91 @@ draw_gate :: proc(s: f32, color1: rl.Color, color2: rl.Color, checker: bool) {
 	if !checker {
 		quad_3d(track_position(s, -hw, h + 6.4), track_position(s, hw, h + 6.4), track_position(s, hw, h + 7.1), track_position(s, -hw, h + 7.1), color2)
 	}
+	// Stop-motion waving pennants on both gate posts
+	for side in SIDES {
+		post_top := track_position(s, side * hw, h + 7.4)
+		flap := math.sin(t_sm * 9.0 + s * 0.13 + side * 1.4) * 0.32
+		col := color2 if side > 0.0 else color1
+		draw_world_mesh(.Pennant, prop_matrix(post_top, sm.psi + flap, 0.0, 0.0, v3(1.0, 1.0, 1.0)), col)
+	}
 }
 
-draw_decor :: proc(t: ^Decor_Item) {
+draw_decor :: proc(t: ^Decor_Item, t_sm: f32, sm_f: u32) {
 	sc := t.scale
 	p := t.pos
+	phase := t.s * 0.17 + t.x * 0.29
+	yaw := math.sin(t.s * 0.73 + t.x * 1.11) * f32(math.PI)
+	tilt := sm_jitter(sm_f + u32(int(t.s * 3.0)), 7) * 0.025
+
 	switch t.kind {
+	case .Pine:
+		sway := math.sin(t_sm * 2.2 + phase) * 0.035 + tilt
+		draw_world_mesh(.Pine, prop_matrix(p, yaw, 0.0, sway, v3(sc, sc, sc)), t.color)
 	case .Cactus:
-		c := t.color
-		c2 := rl.Color{u8(f32(c.r) * 0.8), u8(f32(c.g) * 0.8), u8(f32(c.b) * 0.8), 255}
-		rl.DrawCylinder(p, 0.32 * sc, 0.38 * sc, 3.6 * sc, 7, c)
-		rl.DrawCylinderEx(rl.vector3_add(p, v3(0, 1.6 * sc, 0)), rl.vector3_add(p, v3(0.9 * sc, 1.9 * sc, 0)), 0.2 * sc, 0.2 * sc, 6, c2)
-		rl.DrawCylinder(rl.vector3_add(p, v3(0.9 * sc, 1.9 * sc, 0)), 0.2 * sc, 0.2 * sc, 1.1 * sc, 6, c2)
-		rl.DrawCylinderEx(rl.vector3_add(p, v3(0, 2.3 * sc, 0)), rl.vector3_add(p, v3(-0.8 * sc, 2.5 * sc, 0.2 * sc)), 0.18 * sc, 0.18 * sc, 6, c2)
-		rl.DrawCylinder(rl.vector3_add(p, v3(-0.8 * sc, 2.5 * sc, 0.2 * sc)), 0.18 * sc, 0.18 * sc, 0.9 * sc, 6, c2)
+		draw_world_mesh(.Cactus, prop_matrix(p, yaw, 0.0, tilt * 0.5, v3(sc, sc, sc)), t.color)
 	case .Mesa:
-		c2 := rl.Color{u8(f32(t.color.r) * 0.85), u8(f32(t.color.g) * 0.85), u8(f32(t.color.b) * 0.85), 255}
-		rl.DrawCylinder(p, 8.0 * sc, 11.0 * sc, 24.0 * sc, 7, t.color)
-		rl.DrawCylinder(rl.vector3_add(p, v3(0, 24.0 * sc, 0)), 7.0 * sc, 8.0 * sc, 3.0 * sc, 7, c2)
+		draw_world_mesh(.Mesa, prop_matrix(p, yaw, 0.0, 0.0, v3(sc, sc, sc)), t.color)
 	case .Islet:
-		rl.DrawCylinder(rl.vector3_add(p, v3(0, -6.0 * sc, 0)), 4.0 * sc, 0.0, 6.0 * sc, 7, THEMES[.Sky].under)
-		rl.DrawCylinder(p, 4.0 * sc, 4.0 * sc, 0.8 * sc, 7, t.color)
-		rl.DrawCylinder(rl.vector3_add(p, v3(1.2 * sc, 0.8 * sc, 0.5 * sc)), 0.0, 1.2 * sc, 2.8 * sc, 6, rl.Color{40, 110, 70, 255})
+		bob := math.sin(t_sm * 1.8 + phase) * 0.55
+		draw_world_mesh(.Islet, prop_matrix(v3(p.x, p.y + bob, p.z), yaw, 0.0, 0.0, v3(sc, sc, sc)), t.color)
 	case .Crystal:
-		rl.DrawCylinder(p, 0.0, sc, 3.2 * sc, 5, t.color)
-		c2 := rl.Color{u8(f32(t.color.r) * 0.75), u8(f32(t.color.g) * 0.75), u8(f32(t.color.b) * 0.75), 255}
-		rl.DrawCylinder(rl.vector3_add(p, v3(0, -2.2 * sc, 0)), sc, 0.0, 2.2 * sc, 5, c2)
+		bob := math.sin(t_sm * 2.6 + phase) * 0.45
+		spin := yaw + t_sm * 0.55
+		draw_world_mesh(.Crystal, prop_matrix(v3(p.x, p.y + bob, p.z), spin, 0.0, tilt, v3(sc, sc, sc)), t.color)
 	case .Pillar:
 		rl.DrawCylinder(p, 0.8, 0.8, sc, 6, rl.Color{26, 8, 44, 255})
 		rl.DrawCylinderWires(p, 0.85, 0.85, sc, 6, t.color)
-		rl.DrawCube(rl.vector3_add(p, v3(0, sc, 0)), 1.6, 0.4, 1.6, t.color)
-	case .Pine:
-		rl.DrawCylinder(p, 0.2 * sc, 0.3 * sc, 1.2 * sc, 5, rl.Color{90, 60, 40, 255})
-		rl.DrawCylinder(rl.vector3_add(p, v3(0, 1.0 * sc, 0)), 0.0, 2.4 * sc, 4.5 * sc, 7, t.color)
-		c2 := rl.Color{t.color.r + 15, t.color.g + 20, t.color.b + 15, 255}
-		rl.DrawCylinder(rl.vector3_add(p, v3(0, 3.4 * sc, 0)), 0.0, 1.7 * sc, 3.5 * sc, 7, c2)
+		rl.DrawCube(v3(p.x, p.y + sc, p.z), 1.6, 0.4, 1.6, t.color)
+	case .Snowman:
+		// Claymation snowman facing the track and waving both stick arms at 12 fps
+		sm := sample_at(t.s)
+		face_yaw := sm.psi + (f32(math.PI * 0.5) if t.x > 0.0 else f32(-math.PI * 0.5))
+		hop := fabs_f32(math.sin(t_sm * 5.2 + phase)) * 0.22 * sc
+		squash := 1.0 + math.sin(t_sm * 10.4 + phase * 2.0) * 0.05
+		body_p := v3(p.x, p.y + hop, p.z)
+		draw_world_mesh(.Snowman_Body, prop_matrix(body_p, face_yaw, 0.0, tilt * 1.6, v3(sc * squash, sc / squash, sc * squash)), rl.WHITE)
+		for side in SIDES {
+			wave := 0.35 + math.sin(t_sm * 7.0 + phase + side * 0.8) * 0.55
+			sh_off := rl.vector3_rotate_y(v3(side * 0.52 * sc, 2.25 * sc, 0.0), face_yaw)
+			arm_p := v3_add(body_p, sh_off)
+			arm_yaw := face_yaw + (0.0 if side > 0.0 else f32(math.PI))
+			draw_world_mesh(.Snowman_Arm, prop_matrix(arm_p, arm_yaw, 0.0, wave, v3(sc, sc, sc)), rl.WHITE)
+		}
+	case .Windmill:
+		sm := sample_at(t.s)
+		face_yaw := sm.psi + (f32(math.PI * 0.5) if t.x > 0.0 else f32(-math.PI * 0.5))
+		draw_world_mesh(.Windmill_Tower, prop_matrix(p, face_yaw, 0.0, 0.0, v3(sc, sc, sc)), rl.WHITE)
+		hub_off := rl.vector3_rotate_y(v3(0.0, 4.65 * sc, 0.92 * sc), face_yaw)
+		hub_p := v3_add(p, hub_off)
+		rotor_angle := t_sm * 2.8 + phase
+		draw_world_mesh(.Windmill_Blades, prop_matrix(hub_p, face_yaw, 0.0, rotor_angle, v3(sc, sc, sc)), rl.WHITE)
+	case .Lantern:
+		bob := math.sin(t_sm * 3.0 + phase) * 0.75
+		spin := yaw + t_sm * 0.7
+		sway := math.sin(t_sm * 4.2 + phase) * 0.14
+		draw_world_mesh(.Lantern, prop_matrix(v3(p.x, p.y + bob, p.z), spin, 0.0, sway, v3(sc, sc, sc)), t.color)
+	case .LavaSpire:
+		pulse := 1.0 + 0.08 * math.sin(t_sm * 6.5 + phase)
+		draw_world_mesh(.Lava_Spire, prop_matrix(p, yaw, 0.0, tilt * 0.6, v3(sc, sc * pulse, sc)), rl.WHITE)
+	case .IceSpire:
+		shimmer := 1.0 + 0.04 * math.sin(t_sm * 4.5 + phase)
+		draw_world_mesh(.Ice_Spire, prop_matrix(p, yaw + tilt, 0.0, tilt, v3(sc, sc * shimmer, sc)), t.color)
+	case .EqTower:
+		bars := 3 + int(fabs_f32(math.sin(t_sm * 6.0 + phase)) * 5.0)
+		for b in 0 ..< bars {
+			bp := v3(p.x, p.y + f32(b) * 1.15 * sc, p.z)
+			col := t.color if (b % 2) == 0 else rl.Color{255, 220, 90, 255}
+			draw_world_mesh(.Eq_Block, prop_matrix(bp, yaw, 0.0, 0.0, v3(sc, sc, sc)), col)
+		}
 	}
 }
 
 draw_world :: proc(s_view: f32, p: ^Player, draw_player_flag: bool, draw_ghost_flag: bool, ghost_t: f32) {
 	theme := current_theme()
+	t_raw := f32(rl.GetTime())
+	t_sm := sm_time(t_raw)
+	sm_f := sm_frame(t_raw)
+
 	rl.rlDisableBackfaceCulling()
 	rl.DrawModel(track_state.model, rl.Vector3{}, 1.0, rl.WHITE)
 	rl.BeginShaderMode(fog_shader)
@@ -72,7 +119,7 @@ draw_world :: proc(s_view: f32, p: ^Player, draw_player_flag: bool, draw_ghost_f
 	s0 := s_view - 30.0
 	s1 := s_view + 750.0
 
-	// Scenery trees / pillars / mesas
+	// Scenery props (binary search to first visible s)
 	lo := 0
 	hi := track_state.tree_count
 	for lo < hi {
@@ -81,7 +128,7 @@ draw_world :: proc(s_view: f32, p: ^Player, draw_player_flag: bool, draw_ghost_f
 		else do hi = mid
 	}
 	for i := lo; i < track_state.tree_count && track_state.trees[i].s < s1; i += 1 {
-		draw_decor(&track_state.trees[i])
+		draw_decor(&track_state.trees[i], t_sm, sm_f)
 	}
 
 	// Neon arches
@@ -92,9 +139,9 @@ draw_world :: proc(s_view: f32, p: ^Player, draw_player_flag: bool, draw_ghost_f
 				hw := half_width(s) + 1.5
 				h := track_height(s)
 				c := theme.obst1 if (int(s / 120.0) % 2) != 0 else theme.obst2
-				for side := -1; side <= 1; side += 2 {
-					rl.DrawCylinder(track_position(s, f32(side) * hw, h - 25.0), 0.35, 0.35, 35.0, 6, rl.Color{30, 10, 50, 255})
-					rl.DrawCylinderWires(track_position(s, f32(side) * hw, h - 25.0), 0.4, 0.4, 35.0, 6, c)
+				for side in SIDES {
+					rl.DrawCylinder(track_position(s, side * hw, h - 25.0), 0.35, 0.35, 35.0, 6, rl.Color{30, 10, 50, 255})
+					rl.DrawCylinderWires(track_position(s, side * hw, h - 25.0), 0.4, 0.4, 35.0, 6, c)
 				}
 				rl.DrawCylinderEx(track_position(s, -hw, h + 10.0), track_position(s, hw, h + 10.0), 0.45, 0.45, 6, c)
 			}
@@ -103,14 +150,14 @@ draw_world :: proc(s_view: f32, p: ^Player, draw_player_flag: bool, draw_ghost_f
 	}
 
 	// Gates
-	draw_gate(track_state.start_s + 3.0, rl.Color{40, 40, 50, 255}, rl.Color{255, 255, 255, 255}, true)
+	draw_gate(track_state.start_s + 3.0, rl.Color{40, 40, 50, 255}, rl.WHITE, true, t_sm)
 	for i in 0 ..< CHECKPOINT_COUNT {
 		if track_state.checkpoints[i] > s0 && track_state.checkpoints[i] < s1 {
-			draw_gate(track_state.checkpoints[i], rl.Color{255, 200, 0, 255}, rl.Color{255, 120, 0, 255}, false)
+			draw_gate(track_state.checkpoints[i], rl.Color{255, 200, 0, 255}, rl.Color{255, 120, 0, 255}, false, t_sm)
 		}
 	}
 	if track_state.finish_s > s0 && track_state.finish_s < s1 {
-		draw_gate(track_state.finish_s, rl.Color{20, 20, 25, 255}, rl.WHITE, true)
+		draw_gate(track_state.finish_s, rl.Color{20, 20, 25, 255}, rl.WHITE, true, t_sm)
 	}
 
 	// Jump lips
@@ -128,9 +175,9 @@ draw_world :: proc(s_view: f32, p: ^Player, draw_player_flag: bool, draw_ghost_f
 		st := f32(8.0)
 		s := math.floor(fmax_f32(s0, 0.0) / st) * st
 		for s < s1 && s + st < f32(track_state.sample_count - 2) {
-			for side := -1; side <= 1; side += 2 {
-				x0 := f32(side) * (half_width(s) + OFF_TRACK_WIDTH)
-				x1 := f32(side) * (half_width(s + st) + OFF_TRACK_WIDTH)
+			for side in SIDES {
+				x0 := side * (half_width(s) + OFF_TRACK_WIDTH)
+				x1 := side * (half_width(s + st) + OFF_TRACK_WIDTH)
 				g0 := ground_height(s, x0)
 				g1 := ground_height(s + st, x1)
 				rl.DrawCylinder(track_position(s, x0, g0), 0.12, 0.12, 5.0, 5, fc)
@@ -144,21 +191,21 @@ draw_world :: proc(s_view: f32, p: ^Player, draw_player_flag: bool, draw_ghost_f
 		}
 	}
 
-	// Track objects
-	tnow := f32(rl.GetTime())
+	// Track objects (boost pads, sculpted rocks, theme obstacles)
 	for i := first_object_after(s0); i < track_state.object_count && track_state.objects[i].s < s1; i += 1 {
 		o := &track_state.objects[i]
+		sm := sample_at(o.s)
 		if o.kind == .Pad {
 			base := rl.Color{120, 160, 190, 255} if o.used else rl.Color{0, 200, 255, 255}
 			quad_3d(track_position_ground(o.s - 3.0, o.x - 1.6, 0.03), track_position_ground(o.s - 3.0, o.x + 1.6, 0.03),
 				track_position_ground(o.s + 3.0, o.x + 1.6, 0.03), track_position_ground(o.s + 3.0, o.x - 1.6, 0.03), base)
 			for c in 0 ..< 3 {
-				off := -2.0 + f32(c) * 1.6
-				ph := 0.5 + 0.5 * math.sin(tnow * 12.0 - f32(c) * 1.5)
-				cc := rl.Color{180, 200, 220, 255} if o.used else rl.Color{255, 255, u8(150.0 + 105.0 * ph), 255}
-				rl.DrawTriangle3D(track_position_ground(o.s + off + 1.2, o.x, 0.06),
-					track_position_ground(o.s + off - 0.2, o.x - 1.2, 0.06),
-					track_position_ground(o.s + off - 0.2, o.x + 1.2, 0.06), cc)
+				off := -1.8 + f32(c) * 1.6
+				ph := 0.5 + 0.5 * math.sin(t_sm * 12.0 - f32(c) * 1.5)
+				lift := 0.06 + (0.0 if o.used else 0.18 * ph)
+				cc := rl.Color{180, 200, 220, 255} if o.used else rl.Color{255, 255, u8(140.0 + 115.0 * ph), 255}
+				cp := track_position_ground(o.s + off, o.x, lift)
+				draw_world_mesh(.Boost_Chevron, prop_matrix(cp, sm.psi, sm.theta, 0.0, v3(1.0, 1.0, 1.0)), cc)
 			}
 		} else if o.kind == .Rock {
 			if track_state.theme == .Neon {
@@ -167,41 +214,30 @@ draw_world :: proc(s_view: f32, p: ^Player, draw_player_flag: bool, draw_ghost_f
 				rl.DrawCube(b, sz, sz, sz, rl.Color{40, 6, 32, 255})
 				rl.DrawCubeWires(b, sz, sz, sz, theme.rock)
 			} else {
-				b := track_position_ground(o.s, o.x, -0.2)
-				rl.DrawCylinder(b, o.radius * 0.5, o.radius, o.radius * 1.3, 6, theme.rock)
-				rl.DrawCylinderWires(b, o.radius * 0.5, o.radius, o.radius * 1.3, 6, theme.rock_line)
+				b := track_position_ground(o.s, o.x, 0.0)
+				ryaw := math.sin(o.s * 1.37 + o.x * 2.13) * f32(math.PI)
+				draw_world_mesh(.Rock, prop_matrix(b, ryaw, 0.0, 0.0, v3(o.radius, o.radius, o.radius)), theme.rock)
 			}
 		} else {
-			ob := Decor_Item{s = o.s, x = o.x, pos = track_position_ground(o.s, o.x, 0.0), scale = 1.4, color = theme.obst1, kind = .Pine}
-			if track_state.theme == .Canyon {
-				ob.kind = .Cactus
-				ob.scale = 1.8
-				ob.color = theme.obst2
-			} else if track_state.theme == .Sky {
-				ob.kind = .Crystal
-				ob.scale = 1.6
-			} else if track_state.theme == .Neon {
-				ob.kind = .Pillar
-				ob.scale = 7.0
-				ob.color = theme.obst1
+			ob := Decor_Item{s = o.s, x = o.x, pos = track_position_ground(o.s, o.x, 0.0), scale = 1.25, color = theme.obst1, kind = .Pine}
+			switch track_state.theme {
+			case .Canyon:  ob.kind = .Cactus;    ob.scale = 1.6; ob.color = theme.obst2
+			case .Sky:     ob.kind = .Crystal;   ob.scale = 1.5
+			case .Neon:    ob.kind = .Pillar;    ob.scale = 7.0
+			case .Volcan:  ob.kind = .LavaSpire; ob.scale = 0.85
+			case .Glacier: ob.kind = .IceSpire;  ob.scale = 0.95
+			case .Snow:
 			}
-			if ob.kind == .Pine {
-				b := ob.pos
-				rl.DrawCylinder(b, 0.3, 0.4, 1.5, 6, rl.Color{90, 60, 40, 255})
-				rl.DrawCylinder(rl.vector3_add(b, v3(0, 1.2, 0)), 0.0, 2.6, 6.0, 8, theme.obst1)
-				rl.DrawCylinder(rl.vector3_add(b, v3(0, 4.2, 0)), 0.0, 1.9, 4.5, 8, theme.obst2)
-			} else {
-				draw_decor(&ob)
-			}
+			draw_decor(&ob, t_sm, sm_f)
 		}
 	}
 
-	// Ambient snow streaks
+	// Ambient particles
 	if p != nil {
 		vel := player_velocity(p)
-		tail := rl.vector3_scale(vel, 0.022)
+		tail := v3_scale(vel, 0.022)
 		for i in 0 ..< SNOW_COUNT {
-			rl.DrawLine3D(snow_particles[i], rl.vector3_add(snow_particles[i], tail), theme.part)
+			rl.DrawLine3D(snow_particles[i], v3_add(snow_particles[i], tail), theme.part)
 		}
 	}
 
@@ -232,7 +268,7 @@ draw_world :: proc(s_view: f32, p: ^Player, draw_player_flag: bool, draw_ghost_f
 		gf, ok := ghost_at(ghost_t)
 		if ok {
 			sm := sample_at(gf.s)
-			ps := Pose{crouch = 0.3}
+			ps := Pose{crouch = 0.3, t = ghost_t, speed = 35.0}
 			draw_rider(track_position(gf.s, gf.x, gf.y), sm.psi - gf.a, gf.pitch, 0.0, ps, rl.Color{130, 200, 255, 95})
 		}
 	}

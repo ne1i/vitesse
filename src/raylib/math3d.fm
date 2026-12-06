@@ -89,6 +89,30 @@ matrix_rotate_y :: proc "contextless" (angle: f32) -> Matrix {
 	}
 }
 
+matrix_scale :: proc "contextless" (sx: f32, sy: f32, sz: f32) -> Matrix {
+	return Matrix{
+		sx,  0.0, 0.0, 0.0,
+		0.0, sy,  0.0, 0.0,
+		0.0, 0.0, sz,  0.0,
+		0.0, 0.0, 0.0, 1.0,
+	}
+}
+
+matrix_rotate_x :: proc "contextless" (angle: f32) -> Matrix {
+	sine_value, cosine_value := math.sincos(angle)
+	return Matrix{
+		1.0, 0.0,          0.0,           0.0,
+		0.0, cosine_value, -sine_value,   0.0,
+		0.0, sine_value,   cosine_value,  0.0,
+		0.0, 0.0,          0.0,           1.0,
+	}
+}
+
+vector3_rotate_y :: proc "contextless" (v: Vector3, angle: f32) -> Vector3 {
+	s, c := math.sincos(angle)
+	return Vector3{v.x * c + v.z * s, v.y, -v.x * s + v.z * c}
+}
+
 matrix_rotate_z :: proc "contextless" (angle: f32) -> Matrix {
 	sine_value, cosine_value := math.sincos(angle)
 	return Matrix{

@@ -14,14 +14,6 @@
 #import "std:temporal"
 rl :: #import "../raylib"
 
-TRACK_TITLES :: [MENU_TRACK_COUNT]string{
-	"1 - INITIATION", "2 - COULOIR", "3 - VERTIGE", "4 - CANYON", "5 - ARCHIPEL", "6 - NEON", "ENTRAINEMENT",
-}
-
-TRACK_FILE_TAGS :: [MENU_TRACK_COUNT]string{
-	"Piste1", "Piste2", "Piste3", "Piste4", "Piste5", "Piste6", "Entrainement",
-}
-
 replay_header_level_name :: proc "contextless" (h: ^Replay_Header) -> string {
 	return transmute(string)(h.level_name[:h.level_name_length])
 }
@@ -31,7 +23,7 @@ replay_track_title :: proc "contextless" (h: ^Replay_Header) -> string {
 		nm := replay_header_level_name(h)
 		return nm if len(nm) > 0 else "Niveau sans nom"
 	}
-	if h.track >= 0 && h.track < MENU_TRACK_COUNT do return TRACK_TITLES[h.track]
+	if h.track >= 0 && h.track < MENU_TRACK_COUNT do return MENU_TRACKS[h.track].title
 	return "?"
 }
 
@@ -66,7 +58,7 @@ safe_file_name :: proc "contextless" (input: string, out: []u8) -> string {
 
 replay_track_file_tag :: proc(h: ^Replay_Header, out: []u8) -> string {
 	if h.track != CUSTOM_TRACK {
-		if h.track >= 0 && h.track < MENU_TRACK_COUNT do return TRACK_FILE_TAGS[h.track]
+		if h.track >= 0 && h.track < MENU_TRACK_COUNT do return MENU_TRACKS[h.track].file_tag
 		return "Piste"
 	}
 	safe_buf: [40]u8
@@ -120,96 +112,6 @@ ensure_replay_buffers :: proc() {
 	l_slice, l_err := memory.allocate_bytes(LEVEL_TEXT_MAX, 1, alloc)
 	assert(l_err == .None)
 	rec_level_text = l_slice
-}
-
-// ---------------------------------------------------------------- Binary Writer / Reader
-Byte_Writer :: struct {
-	data: collections.Array(u8),
-}
-
-bw_make :: proc(initial_cap: int) -> Byte_Writer {
-	return Byte_Writer{data = collections.array_make(u8, initial_cap, os.heap_allocator())}
-}
-
-bw_destroy :: proc(bw: ^Byte_Writer) {
-	collections.destroy(&bw.data)
-}
-
-bw_u8 :: proc(bw: ^Byte_Writer, v: u32) {
-	_ = collections.append(&bw.data, u8(v & 0xFF))
-}
-
-bw_u16 :: proc(bw: ^Byte_Writer, v: u32) {
-	bw_u8(bw, v)
-	bw_u8(bw, v >> 8)
-}
-
-bw_u32 :: proc(bw: ^Byte_Writer, v: u32) {
-	bw_u16(bw, v & 0xFFFF)
-	bw_u16(bw, v >> 16)
-}
-
-bw_i16_f32 :: proc(bw: ^Byte_Writer, value: f32) {
-	q := lround_f32(value)
-	if q < -32768 do q = -32768
-	if q > 32767 do q = 32767
-	bw_u16(bw, u32(q & 0xFFFF))
-}
-
-bw_f32 :: proc(bw: ^Byte_Writer, value: f32) {
-	bw_u32(bw, transmute(u32)value)
-}
-
-bw_i64 :: proc(bw: ^Byte_Writer, value: i64) {
-	u := u64(value)
-	bw_u32(bw, u32(u & 0xFFFFFFFF))
-	bw_u32(bw, u32(u >> 32))
-}
-
-bw_bytes :: proc(bw: ^Byte_Writer, slice: []u8) {
-	_ = collections.append_slice(&bw.data, slice)
-}
-
-Byte_Reader :: struct {
-	data: []u8,
-	pos:  int,
-	err:  bool,
-}
-
-br_u8 :: proc "contextless" (r: ^Byte_Reader) -> u32 {
-	if r.pos + 1 > len(r.data) {
-		r.err = true
-		return 0
-	}
-	v := u32(r.data[r.pos])
-	r.pos += 1
-	return v
-}
-
-br_u16 :: proc "contextless" (r: ^Byte_Reader) -> u32 {
-	a := br_u8(r)
-	return a | (br_u8(r) << 8)
-}
-
-br_u32 :: proc "contextless" (r: ^Byte_Reader) -> u32 {
-	a := br_u16(r)
-	return a | (br_u16(r) << 16)
-}
-
-br_i16_f32 :: proc "contextless" (r: ^Byte_Reader) -> f32 {
-	return f32(i16(br_u16(r)))
-}
-
-br_f32 :: proc "contextless" (r: ^Byte_Reader) -> f32 {
-	u := br_u32(r)
-	f := transmute(f32)u
-	return f if is_finite_f32(f) else 0.0
-}
-
-br_i64 :: proc "contextless" (r: ^Byte_Reader) -> i64 {
-	lo := u64(br_u32(r))
-	hi := u64(br_u32(r))
-	return i64(lo | (hi << 32))
 }
 
 write_replay_file :: proc(file_path: string, h: ^Replay_Header, frames: []Replay_Frame, events: []Replay_Event, lv_text: []u8) -> bool {
@@ -1012,10 +914,10 @@ replay_camera :: proc "contextless" (dt: f32) {
 		update_camera(dt, viewer_snap)
 	case 1:
 		r := track_right(sm.psi)
-		game_camera.position = rl.vector3_add(rl.vector3_add(pp, rl.vector3_scale(r, -10.0)), v3(0, 2.5, 0))
+		game_camera.position = v3_add(v3_add(pp, v3_scale(r, -10.0)), v3(0, 2.5, 0))
 		g := ground_height(player_state.s, player_state.x - 10.0) + 1.0
 		if game_camera.position.y < g do game_camera.position.y = g
-		game_camera.target = rl.vector3_add(rl.vector3_add(pp, rl.vector3_scale(track_direction(sm.psi), 3.0)), v3(0, 0.8, 0))
+		game_camera.target = v3_add(v3_add(pp, v3_scale(track_direction(sm.psi), 3.0)), v3(0, 0.8, 0))
 		game_camera.fovy = 50.0
 	case 2:
 		sp := f32(150.0)
@@ -1024,13 +926,13 @@ replay_camera :: proc "contextless" (dt: f32) {
 		side := f32(1.0) if (k % 2) != 0 else f32(-1.0)
 		x := side * (half_width(ps) + 9.0)
 		game_camera.position = track_position(ps, x, ground_height(ps, x) + 5.0)
-		game_camera.target = rl.vector3_add(pp, v3(0, 0.7, 0))
+		game_camera.target = v3_add(pp, v3(0, 0.7, 0))
 		dist := rl.vector3_distance(game_camera.position, game_camera.target)
 		game_camera.fovy = clamp_f32(2.0 * math.atan(7.0 / fmax_f32(dist, 1.0)) / DEG_TO_RAD, 6.0, 65.0)
 	case:
 		dd := track_direction(sm.psi - player_state.a)
-		game_camera.position = rl.vector3_add(rl.vector3_subtract(pp, rl.vector3_scale(dd, 7.0)), v3(0, 13.0, 0))
-		game_camera.target = rl.vector3_add(pp, rl.vector3_scale(dd, 4.0))
+		game_camera.position = v3_add(v3_sub(pp, v3_scale(dd, 7.0)), v3(0, 13.0, 0))
+		game_camera.target = v3_add(pp, v3_scale(dd, 4.0))
 		game_camera.fovy = 55.0
 	}
 	viewer_snap = false

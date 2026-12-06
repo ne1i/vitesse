@@ -16,10 +16,11 @@ GHOST_HZ           :: 30
 MAX_GHOST_FRAMES   :: GHOST_HZ * 600
 GRAVITY            :: f32(20.0)
 DEG_TO_RAD         :: f32(math.PI / 180.0)
-TRACK_COUNT        :: 6
+TRACK_COUNT        :: 9
 TRAINING_TRACK     :: TRACK_COUNT
 MENU_TRACK_COUNT   :: TRACK_COUNT + 1
 CUSTOM_TRACK       :: MENU_TRACK_COUNT
+STOP_MOTION_FPS    :: f32(12.0)
 CHECKPOINT_COUNT   :: 3
 OFF_TRACK_WIDTH    :: f32(6.0)
 BANK_HEIGHT        :: f32(2.0)
@@ -77,22 +78,30 @@ Object_Kind :: enum i32 {
 }
 
 Decor_Kind :: enum u8 {
-	Pine    = 0,
-	Cactus  = 1,
-	Mesa    = 2,
-	Islet   = 3,
-	Crystal = 4,
-	Pillar  = 5,
+	Pine      = 0,
+	Cactus    = 1,
+	Mesa      = 2,
+	Islet     = 3,
+	Crystal   = 4,
+	Pillar    = 5,
+	Snowman   = 6,
+	Windmill  = 7,
+	Lantern   = 8,
+	LavaSpire = 9,
+	IceSpire  = 10,
+	EqTower   = 11,
 }
 
 Theme_Kind :: enum i32 {
-	Snow   = 0,
-	Canyon = 1,
-	Sky    = 2,
-	Neon   = 3,
+	Snow    = 0,
+	Canyon  = 1,
+	Sky     = 2,
+	Neon    = 3,
+	Volcan  = 4,
+	Glacier = 5,
 }
 
-THEME_COUNT :: 4
+THEME_COUNT :: 6
 
 Piece_Kind :: enum i32 {
 	Segment = 0,
@@ -524,6 +533,8 @@ ensure_core_initialized :: proc() {
 
 	core_initialized = true
 }
+
+stop_motion_enabled := true
 
 reset_frame_arena :: proc() {
 	memory.arena_clear(&frame_arena)

@@ -58,10 +58,12 @@ LEVEL_ACTIONS :: [Level_Action]Level_Action_Desc{
 }
 
 LEVEL_THEME_DISPLAY :: [Theme_Kind]string{
-	.Snow   = "Neige",
-	.Canyon = "Canyon",
-	.Sky    = "Ciel",
-	.Neon   = "Néon",
+	.Snow    = "Neige",
+	.Canyon  = "Canyon",
+	.Sky     = "Ciel",
+	.Neon    = "Néon",
+	.Volcan  = "Volcan",
+	.Glacier = "Glacier",
 }
 
 lv_items: []Level_Item

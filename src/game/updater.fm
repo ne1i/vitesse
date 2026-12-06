@@ -24,7 +24,6 @@ updater_exe_path: [1024]u8
 updater_exe_len: int
 updater_new_path: [1100]u8
 updater_new_len: int
-cli_args_saved: []string
 
 updater_get_state :: proc "contextless" () -> Updater_State {
 	return Updater_State(updater_state_atomic.load(.Acquire))
@@ -76,6 +75,12 @@ updater_set_state :: proc "contextless" (s: Updater_State) {
 	}
 
 	updater_check_job :: proc() {
+		push_context(allocator = os.heap_allocator()) {
+			updater_check_job_body()
+		}
+	}
+
+	updater_check_job_body :: proc() {
 		exe := transmute(string)(updater_exe_path[:updater_exe_len])
 		tmp_buf: [1100]u8
 		tmp, _ := format.to_buffer(tmp_buf[:], "{}.latest.json", exe)
@@ -113,6 +118,12 @@ updater_set_state :: proc "contextless" (s: Updater_State) {
 	}
 
 	updater_download_job :: proc() {
+		push_context(allocator = os.heap_allocator()) {
+			updater_download_job_body()
+		}
+	}
+
+	updater_download_job_body :: proc() {
 		exe := transmute(string)(updater_exe_path[:updater_exe_len])
 		latest := updater_latest_atomic.load(.Acquire)
 		url_buf: [256]u8
@@ -185,7 +196,13 @@ updater_set_state :: proc "contextless" (s: Updater_State) {
 	updater_start :: proc() {}
 	updater_restart_now :: proc() {}
 	updater_apply :: proc() -> bool { return false }
-	updater_download_job :: proc() {}
+	updater_download_job :: proc() {
+		push_context(allocator = os.heap_allocator()) {
+			updater_download_job_body()
+		}
+	}
+
+	updater_download_job_body :: proc() {}
 }
 
 update_updater :: proc() {
@@ -215,12 +232,11 @@ draw_updater :: proc() {
 	st := updater_get_state()
 	latest := updater_latest_atomic.load(.Acquire)
 	msg := ""
-	if st == .Available {
-		msg = frame_format("Mise a jour disponible : build {}  -  appuie sur U pour mettre a jour", latest)
-	} else if st == .Downloading {
-		msg = frame_format("Telechargement du build {}...", latest)
-	} else if st == .Ready {
-		msg = "Redemarrage..."
+	switch st {
+	case .Available:   msg = frame_format("Mise a jour disponible : build {}  -  appuie sur U pour mettre a jour", latest)
+	case .Downloading: msg = frame_format("Telechargement du build {}...", latest)
+	case .Ready:       msg = "Redemarrage..."
+	case .Off, .Checking, .Up_To_Date, .Failed:
 	}
 	if len(msg) == 0 do return
 	c := rl.Color{255, 220, 80, 255}

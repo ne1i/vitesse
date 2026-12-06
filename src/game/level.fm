@@ -63,10 +63,12 @@ LEVEL_OBJECT_NAMES :: [Level_Object_Kind]string{
 }
 
 LEVEL_THEME_WORDS :: [Theme_Kind]string{
-	.Snow   = "neige",
-	.Canyon = "canyon",
-	.Sky    = "ciel",
-	.Neon   = "neon",
+	.Snow    = "neige",
+	.Canyon  = "canyon",
+	.Sky     = "ciel",
+	.Neon    = "neon",
+	.Volcan  = "volcan",
+	.Glacier = "glacier",
 }
 
 LEVEL_PIECE_WORDS :: [Piece_Kind]string{
@@ -728,7 +730,7 @@ level_parse :: proc(level: ^Level, text: string, err_buf: []u8) -> (ok: bool, er
 				}
 			}
 			if found_theme < 0 {
-				msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : theme inconnu (neige, canyon, ciel ou neon), neige utilise", line_number)
+				msg, _ := format.to_buffer(msg_scratch[:], "Ligne {} : theme inconnu (neige, canyon, ciel, neon, volcan ou glacier), neige utilise", line_number)
 				level_append_warning(err_buf, &err_len, &warn_count, msg)
 				found_theme = int(Theme_Kind.Snow)
 			}

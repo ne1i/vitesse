@@ -14,6 +14,19 @@ rl :: #import "../raylib"
 
 ICON_PNG :: #load("../../assets/icon.png")
 
+FOG_VS :: "#version 330\n" +
+	"in vec3 vertexPosition; in vec2 vertexTexCoord; in vec4 vertexColor;\n" +
+	"uniform mat4 mvp; uniform mat4 matModel;\n" +
+	"out vec4 fragColor; out vec3 fragPos;\n" +
+	"void main(){ fragColor=vertexColor; fragPos=vec3(matModel*vec4(vertexPosition,1.0)); gl_Position=mvp*vec4(vertexPosition,1.0); }\n"
+
+FOG_FS :: "#version 330\n" +
+	"in vec4 fragColor; in vec3 fragPos;\n" +
+	"uniform vec4 colDiffuse; uniform vec3 viewPos; uniform vec3 fogColor; uniform float fogDensity;\n" +
+	"out vec4 finalColor;\n" +
+	"void main(){ vec4 base=fragColor*colDiffuse; float d=length(fragPos-viewPos); float f=1.0-exp(-pow(d*fogDensity,2.0));\n" +
+	"  finalColor=vec4(mix(base.rgb,fogColor,clamp(f,0.0,1.0)),base.a); }\n"
+
 menu_flyover :: proc(dt: f32) {
 	if current_track != loaded_track {
 		load_track(current_track)
@@ -22,11 +35,13 @@ menu_flyover :: proc(dt: f32) {
 	menu_s += dt * 45.0
 	if menu_s > track_state.finish_s do menu_s = 0.0
 	hw := half_width(menu_s)
-	game_camera.position = track_position_ground(menu_s, math.sin(menu_s * 0.01) * hw * 0.6, 7.0)
-	game_camera.target = track_position_ground(menu_s + 45.0, 0.0, 1.0)
-	game_camera.up = v3(0, 1, 0)
-	game_camera.fovy = 65.0
-	game_camera.projection = rl.CAMERA_PERSPECTIVE
+	game_camera = rl.Camera3D{
+		position   = track_position_ground(menu_s, math.sin(menu_s * 0.01) * hw * 0.6, 7.0),
+		target     = track_position_ground(menu_s + 45.0, 0.0, 1.0),
+		up         = v3(0, 1, 0),
+		fovy       = 65.0,
+		projection = rl.CAMERA_PERSPECTIVE,
+	}
 	player_state.s = menu_s
 	player_state.x = 0.0
 	player_state.y = track_height(menu_s)
@@ -36,21 +51,310 @@ menu_flyover :: proc(dt: f32) {
 }
 
 parse_env_int :: proc(name: string, fallback: int) -> int {
-	alloc := os.heap_allocator()
-	val, found := os.lookup_env(name, alloc)
+	val, found := os.lookup_env(name)
 	if !found || len(val) == 0 do return fallback
-	defer memory.free(val, alloc)
+	defer memory.free(val, context.allocator)
 	parsed, ok := strconv.parse_int(val)
-	if !ok do return fallback
-	return parsed
+	return parsed if ok else fallback
 }
 
 has_env :: proc(name: string) -> bool {
-	alloc := os.heap_allocator()
-	val, found := os.lookup_env(name, alloc)
-	if len(val) > 0 do memory.free(val, alloc)
+	val, found := os.lookup_env(name)
+	if len(val) > 0 do memory.free(val, context.allocator)
 	return found
 }
+
+// ---------------------------------------------------------------- Headless Capture Modes
+
+run_flyover_capture :: proc(fly_dir: string) {
+	current_track = parse_env_int("VITESSE_TRACK", 0)
+	lv_file, has_lv := os.lookup_env("VITESSE_LEVEL")
+	if has_lv && len(lv_file) > 0 {
+		err_buf: [200]u8
+		ok, err_msg := level_load(current_level, lv_file, err_buf[:])
+		if ok { set_current_level_path(lv_file); current_track = CUSTOM_TRACK }
+		else do format.println("VITESSE_LEVEL : {}", err_msg)
+		memory.free(lv_file, context.allocator)
+	}
+	if current_track < 0 || current_track > CUSTOM_TRACK do current_track = 0
+	load_track(current_track)
+
+	ff_active := false
+	ff_proc: os.Process
+	ff_write: os.File
+	#if target.OS != .Windows {
+		if strings.has_suffix(fly_dir, ".mp4") {
+			r_pipe, w_pipe, p_err := os.pipe()
+			if p_err == .None {
+				size_arg := frame_format("{}x{}", rl.GetRenderWidth(), rl.GetRenderHeight())
+				cmd := [23]string{
+					"ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba",
+					"-s", size_arg, "-r", "60", "-i", "-", "-c:v", "libx264", "-preset", "veryfast",
+					"-crf", "20", "-pix_fmt", "yuv420p", fly_dir,
+				}
+				ph, s_err := os.process_start(os.Process_Desc{command = cmd[:], stdin = r_pipe})
+				_ = os.close(r_pipe)
+				if s_err == .None { ff_proc = ph; ff_write = w_pipe; ff_active = true }
+				else do _ = os.close(w_pipe)
+			}
+		}
+	}
+	if !ff_active do _ = os.make_directory_all(fly_dir)
+
+	s := track_state.start_s
+	f_idx := 0
+	last_piece := -2
+	for s < track_state.finish_s + 20.0 {
+		reset_frame_arena()
+		s += 120.0 / 60.0 if ff_active else f32(25.0)
+		f_idx += 1
+		sm := sample_at(s)
+		game_camera = rl.Camera3D{
+			position   = track_position_ground(s, 0.0, 9.0),
+			target     = track_position_ground(s + 38.0, 0.0, 1.0),
+			up         = v3(0, 1, 0),
+			fovy       = 72.0,
+			projection = rl.CAMERA_PERSPECTIVE,
+		}
+		rl.SetShaderValue(fog_shader, loc_view_pos, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
+		rl.BeginDrawing()
+		rl.ClearBackground(current_theme().fog)
+		draw_sky()
+		rl.BeginMode3D(game_camera)
+		draw_world(s, nil, false, false, 0.0)
+		rl.EndMode3D()
+		draw_text_shadow(frame_format("{}  s={:.0} m  pente={:.1} deg  larg={:.0} m",
+			current_track_name(), s, sm.theta / DEG_TO_RAD, sm.w), 16, 14, 24, rl.WHITE)
+		if current_track == CUSTOM_TRACK {
+			pi := level_piece_at(current_level, s)
+			if pi >= 0 {
+				p := &current_level.pieces[pi]
+				draw_text_shadow(frame_format("piece #{} {} ({:.0} {:.0} {:.0} {:.0})",
+					pi + 1, PIECE_INFOS[p.kind].name, p.params[0], p.params[1], p.params[2], p.params[3]),
+					16, 44, 20, rl.Color{255, 220, 120, 255})
+			}
+			if !ff_active && pi != last_piece {
+				last_piece = pi
+				rl.TakeScreenshot(frame_cstring("{}/p{:02}_s{:04}.png", fly_dir, pi + 1, int(s)))
+			}
+		} else if !ff_active {
+			rl.TakeScreenshot(frame_cstring("{}/f{:03}_s{:04}.png", fly_dir, f_idx, int(s)))
+		}
+		if ff_active {
+			rl.rlDrawRenderBatchActive()
+			rw, rh := rl.GetRenderWidth(), rl.GetRenderHeight()
+			px := rl.rlReadScreenPixels(rw, rh)
+			if px != nil {
+				row_bytes := int(rw) * 4
+				raw := transmute([^]u8)px
+				for y := int(rh) - 1; y >= 0; y -= 1 {
+					_, _ = os.write(ff_write, raw[y * row_bytes : (y + 1) * row_bytes])
+				}
+				rl.MemFree(rawptr(px))
+			}
+		}
+		rl.EndDrawing()
+	}
+	if ff_active {
+		_ = os.close(ff_write)
+		_, _ = os.process_wait(&ff_proc)
+		_ = os.process_close(&ff_proc)
+	}
+}
+
+run_rider_capture :: proc(rider_shot: string) {
+	rt := rl.LoadRenderTexture(720, 900)
+	Rider_View :: struct { name: string, pos: rl.Vector3, ty: f32, fov: f32 }
+	views := [6]Rider_View{
+		{"face", {2.9, 1.3, 1.5}, 0.75, 39.6},
+		{"profil", {0.1, 1.0, 3.3}, 0.75, 39.6},
+		{"dos", {-2.2, 1.6, -2.6}, 0.75, 39.6},
+		{"tete", {1.3, 1.65, 0.9}, 1.45, 23.9},
+		{"pieds", {1.0, 0.5, 1.1}, 0.15, 33.4},
+		{"loin", {7.0, 3.0, 3.5}, 0.75, 39.6},
+	}
+	ps := Pose{crouch = 0.25, speed = 38.0, t = 0.5}
+	set_rider_fog(v3(0.55, 0.65, 0.8), 0.0)
+	zero_fog := f32(0.0)
+	rl.SetShaderValue(fog_shader, loc_fog_density, &zero_fog, rl.SHADER_UNIFORM_FLOAT)
+	for v in views {
+		reset_frame_arena()
+		c := rl.Camera3D{v.pos, v3(0, v.ty, 0), v3(0, 1, 0), v.fov, rl.CAMERA_PERSPECTIVE}
+		rl.SetShaderValue(rider_shader, loc_rider_view, &c.position, rl.SHADER_UNIFORM_VEC3)
+		rl.SetShaderValue(fog_shader, loc_view_pos, &c.position, rl.SHADER_UNIFORM_VEC3)
+		rl.BeginTextureMode(rt)
+		rl.ClearBackground(rl.Color{140, 166, 204, 255})
+		rl.BeginMode3D(c)
+		rl.rlDisableBackfaceCulling()
+		draw_rider(v3(0, 0, 0), 0.0, 0.0, 0.0, ps, rl.WHITE)
+		rl.rlEnableBackfaceCulling()
+		rl.EndMode3D()
+		rl.EndTextureMode()
+		im := rl.LoadImageFromTexture(rt.texture)
+		rl.ImageFlipVertical(&im)
+		_ = rl.ExportImage(im, frame_cstring("{}/rider_{}.png", rider_shot, v.name))
+		rl.UnloadImage(im)
+	}
+}
+
+run_menu_capture :: proc(menu_shot: string) {
+	current_track = parse_env_int("VITESSE_TRACK", 6)
+	menu_flyover(0.016)
+	rl.BeginDrawing()
+	rl.ClearBackground(current_theme().fog)
+	draw_sky()
+	rl.SetShaderValue(fog_shader, loc_view_pos, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
+	rl.SetShaderValue(rider_shader, loc_rider_view, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
+	rl.BeginMode3D(game_camera)
+	draw_world(menu_s, &player_state, false, false, 0.0)
+	rl.EndMode3D()
+	draw_menu()
+	rl.EndDrawing()
+	rl.TakeScreenshot(to_cstring(menu_shot))
+}
+
+// ---------------------------------------------------------------- Gameplay Helpers
+
+handle_dropped_files :: proc() {
+	fl := rl.LoadDroppedFiles()
+	last_buf: [1200]u8
+	last_len := 0
+	nimp := 0
+	for i in 0 ..< int(fl.count) {
+		p := from_cstring(fl.paths[i])
+		if strings.has_suffix(p, ".vniv") {
+			levels_handle_drop(p)
+		} else if !strings.has_suffix(p, ".vrep") {
+			set_status(frame_format("Ni replay (.vrep) ni niveau (.vniv) : {}", path.base_name(p)))
+		} else {
+			dest_buf: [1200]u8
+			dest, ok := import_replay(p, dest_buf[:])
+			if ok { last_len = copy_into_buffer(last_buf[:], dest); nimp += 1 }
+		}
+	}
+	rl.UnloadDroppedFiles(fl)
+	if nimp > 0 {
+		last_str := transmute(string)(last_buf[:last_len])
+		if open_viewer(last_str) {
+			msg := frame_format("{} replays importes", nimp) if nimp > 1 else frame_format("Replay importe : {}", path.base_name(last_str))
+			set_status(msg)
+		}
+	}
+}
+
+step_run_frame :: proc(input: Input, dt: f32) {
+	if rl.IsKeyPressed(rl.KEY_R) do reset_run(false)
+	training := current_track == TRAINING_TRACK
+	if training && rl.IsKeyPressed(rl.KEY_T) do slowmo_enabled = !slowmo_enabled
+	pdt := dt * 0.35 if (training && slowmo_enabled) else dt
+	if screen_state == .Count {
+		countdown_timer -= dt
+		if countdown_timer <= 0.0 {
+			screen_state = .Run
+			add_popup("GO !", rl.Color{80, 255, 120, 255})
+		}
+		update_camera(dt, true)
+	} else {
+		nsub := int(math.ceiling(pdt / (1.0 / 240.0)))
+		if nsub < 1 do nsub = 1
+		sd := pdt / f32(nsub)
+		for k in 0 ..< nsub {
+			pin := Input{} if screen_state == .Finish else input
+			if k > 0 { pin.up_pressed = false; pin.k_pressed = false; pin.l_pressed = false }
+			step_player(&player_state, pin, sd)
+			if rec_active { rep_time += sd; record_frames() }
+			if screen_state == .Finish && rec_active && rep_time > rec_finish_time + 2.5 do finalize_replay()
+			if screen_state == .Run && training {
+				if player_state.s >= track_state.finish_s {
+					dy := player_state.y - track_height(player_state.s)
+					player_state.s = track_state.start_s + (player_state.s - track_state.finish_s)
+					player_state.prev_s = player_state.s
+					player_state.y = track_height(player_state.s) + dy
+					for i in 0 ..< track_state.object_count {
+						track_state.objects[i].used = false
+						track_state.objects[i].passed = false
+					}
+					for i in 0 ..< MAX_PARTICLES do particles[i].life = 0.0
+					reset_snow()
+				}
+			} else if screen_state == .Run {
+				run_time += sd
+				ghost_time = run_time
+				for ghost_rec_count < MAX_GHOST_FRAMES && run_time >= f32(ghost_rec_count) / f32(GHOST_HZ) {
+					ghost_rec_frames[ghost_rec_count] = Ghost_Frame{
+						s = player_state.s, x = player_state.x, y = player_state.y, a = player_state.a, pitch = player_state.pitch,
+					}
+					ghost_rec_count += 1
+				}
+				if checkpoint_index < CHECKPOINT_COUNT && player_state.s >= track_state.checkpoints[checkpoint_index] {
+					current_splits[checkpoint_index] = run_time
+					if ghost_best.has_data {
+						split_delta = run_time - ghost_best.splits[checkpoint_index]
+						split_show_timer = 3.0
+					}
+					checkpoint_index += 1
+				}
+				if player_state.s >= track_state.finish_s {
+					finish_time = run_time - (player_state.s - track_state.finish_s) / fmax_f32(5.0, player_state.dsdt)
+					screen_state = .Finish
+					rec_finished = true
+					rec_finish_time = rep_time - (run_time - finish_time)
+					previous_best = ghost_best.best if ghost_best.has_data else -1.0
+					if !editor_testing && (!ghost_best.has_data || finish_time < ghost_best.best) {
+						is_new_record = true
+						ghost_best.has_data = true
+						ghost_best.best = finish_time
+						ghost_best.splits = current_splits
+						ghost_best.frame_count = ghost_rec_count
+						for gi in 0 ..< ghost_rec_count do ghost_best.frames[gi] = ghost_rec_frames[gi]
+						write_save(current_track)
+					}
+					add_popup("NOUVEAU RECORD !" if is_new_record else "ARRIVEE", rl.Color{255, 220, 60, 255} if is_new_record else rl.WHITE)
+				}
+			} else {
+				ghost_time += sd
+				player_state.v *= 1.0 - 1.2 * sd
+				player_state.vh *= 1.0 - 1.2 * sd
+			}
+		}
+		update_camera(dt, false)
+	}
+	update_effects(pdt, screen_state != .Count)
+	spd := player_speed(&player_state)
+	w_vol := clamp_f32(math.pow(clamp_f32((spd - 5.0) / 110.0, 0.0, 1.0), f32(1.3)) * 0.55 + (f32(0.12) if player_state.boosting else f32(0.0)), 0.0, 0.8)
+	set_wind_audio(w_vol, 0.015 + 0.2 * clamp_f32(spd / 120.0, 0.0, 1.0))
+}
+
+draw_finish_overlay :: proc(w, hh: i32) {
+	custom := current_track == CUSTOM_TRACK
+	keys := "R : recommencer    ENTREE / ECHAP : retour a l'editeur" if editor_testing else (
+		"R : recommencer    V : revoir    F : garder le replay    ECHAP : mes niveaux" if custom else
+		"R : recommencer    V : revoir    F : garder le replay    ECHAP : menu")
+	bw := measure_text_f(keys, 20) + 40
+	if bw < 600 do bw = 600
+	top: i32 = 34 if custom else 0
+	rl.DrawRectangle(w / 2 - bw / 2, hh / 2 - 110 - top, bw, 200 + top, rl.Color{0, 0, 0, 170})
+	if custom {
+		nm := level_name_string(current_level)
+		if len(nm) == 0 do nm = "Niveau sans nom"
+		ns: i32 = 26
+		for ns > 12 && measure_text_f(nm, ns) > bw - 30 do ns -= 1
+		draw_text_center_shadow(nm, w / 2, hh / 2 - 110 - top + 12, ns, rl.Color{255, 200, 80, 255})
+	}
+	draw_text_center_shadow(format_time(finish_time), w / 2, hh / 2 - 90, 70, rl.Color{255, 220, 60, 255} if is_new_record else rl.WHITE)
+	if editor_testing {
+		draw_text_center_shadow("TEST TERMINE (aucun record enregistre)", w / 2, hh / 2 - 10, 26, rl.Color{200, 220, 255, 255})
+	} else if is_new_record && previous_best > 0.0 {
+		draw_text_center_shadow(frame_format("{:+.3}  NOUVEAU RECORD", finish_time - previous_best), w / 2, hh / 2 - 10, 26, rl.Color{80, 255, 120, 255})
+	} else if is_new_record {
+		draw_text_center_shadow("PREMIER TEMPS ENREGISTRE", w / 2, hh / 2 - 10, 26, rl.Color{80, 255, 120, 255})
+	} else {
+		draw_text_center_shadow(frame_format("{:+.3}  (record {})", finish_time - ghost_best.best, format_time(ghost_best.best)), w / 2, hh / 2 - 10, 26, rl.Color{255, 100, 100, 255})
+	}
+	draw_text_center_shadow(keys, w / 2, hh / 2 + 40, 20, rl.Color{220, 230, 255, 255})
+}
+
+// ---------------------------------------------------------------- Entry Point
 
 main :: proc() -> int {
 	push_context(allocator = os.heap_allocator()) {
@@ -60,17 +364,15 @@ main :: proc() -> int {
 
 run_app :: proc() -> int {
 	ensure_core_initialized()
-	alloc := os.heap_allocator()
+	alloc := context.allocator
 
 	args, args_err := os.command_line_arguments(alloc)
 	if args_err == .None {
-		cli_args_saved = args
-	}
-
-	for arg in args {
-		if arg == "--build" {
-			format.println("{}", VITESSE_BUILD)
-			return 0
+		for arg in args {
+			if arg == "--build" {
+				format.println("{}", VITESSE_BUILD)
+				return 0
+			}
 		}
 	}
 
@@ -89,18 +391,6 @@ run_app :: proc() -> int {
 		rl.PlayAudioStream(wind)
 	}
 
-	vs :: "#version 330\n" +
-		"in vec3 vertexPosition; in vec2 vertexTexCoord; in vec4 vertexColor;\n" +
-		"uniform mat4 mvp;\n" +
-		"out vec4 fragColor; out vec3 fragPos;\n" +
-		"void main(){ fragColor=vertexColor; fragPos=vertexPosition; gl_Position=mvp*vec4(vertexPosition,1.0); }\n"
-	fs :: "#version 330\n" +
-		"in vec4 fragColor; in vec3 fragPos;\n" +
-		"uniform vec3 viewPos; uniform vec3 fogColor; uniform float fogDensity;\n" +
-		"out vec4 finalColor;\n" +
-		"void main(){ float d=length(fragPos-viewPos); float f=1.0-exp(-pow(d*fogDensity,2.0));\n" +
-		"  finalColor=vec4(mix(fragColor.rgb,fogColor,clamp(f,0.0,1.0)),fragColor.a); }\n"
-
 	load_rider()
 	icon_bytes: []u8 = ICON_PNG
 	icon_img := rl.LoadImageFromMemory(".png", &icon_bytes[0], i32(len(icon_bytes)))
@@ -109,7 +399,7 @@ run_app :: proc() -> int {
 		rl.UnloadImage(icon_img)
 	}
 
-	fog_shader = rl.LoadShaderFromMemory(to_cstring(vs), to_cstring(fs))
+	fog_shader = rl.LoadShaderFromMemory(to_cstring(FOG_VS), to_cstring(FOG_FS))
 	loc_view_pos = rl.GetShaderLocation(fog_shader, "viewPos")
 	loc_fog_color = rl.GetShaderLocation(fog_shader, "fogColor")
 	loc_fog_density = rl.GetShaderLocation(fog_shader, "fogDensity")
@@ -117,6 +407,7 @@ run_app :: proc() -> int {
 	fog_col := FOG_DEFAULT_COLOR
 	rl.SetShaderValue(fog_shader, loc_fog_color, &fog_col, rl.SHADER_UNIFORM_VEC3)
 	rl.SetShaderValue(fog_shader, loc_fog_density, &fog_den, rl.SHADER_UNIFORM_FLOAT)
+	load_world_models()
 
 	for i in 0 ..< SPEED_LINE_COUNT do speed_lines[i].radius = -1.0
 	refresh_best_times()
@@ -125,9 +416,7 @@ run_app :: proc() -> int {
 	player_state.y = track_height(player_state.s)
 	reset_snow()
 
-	quit := false
-
-	// Debug mode: VITESSE_SHOT
+	// Headless debug capture modes
 	shot_dir, has_shot := os.lookup_env("VITESSE_SHOT", alloc)
 	defer if len(shot_dir) > 0 do memory.free(shot_dir, alloc)
 	frame_num := 0
@@ -139,154 +428,28 @@ run_app :: proc() -> int {
 		if has_lv && len(lv_file) > 0 {
 			err_buf: [200]u8
 			ok, err_msg := level_load(current_level, lv_file, err_buf[:])
-			if ok {
-				set_current_level_path(lv_file)
-				current_track = CUSTOM_TRACK
-			} else {
-				format.eprintln("VITESSE_LEVEL : {}", err_msg)
-			}
+			if ok { set_current_level_path(lv_file); current_track = CUSTOM_TRACK }
+			else do format.println("VITESSE_LEVEL : {}", err_msg)
 			memory.free(lv_file, alloc)
 		}
-		if current_track < 0 || current_track > CUSTOM_TRACK do current_track = 0
 		reset_run(true)
 	}
 
-	// Debug mode: VITESSE_FLYOVER
-	fly_dir, has_fly := os.lookup_env("VITESSE_FLYOVER", alloc)
-	if has_fly && len(fly_dir) > 0 {
+	if fly_dir, ok := os.lookup_env("VITESSE_FLYOVER", alloc); ok && len(fly_dir) > 0 {
 		defer memory.free(fly_dir, alloc)
-		current_track = parse_env_int("VITESSE_TRACK", 0)
-		lv_file, has_lv := os.lookup_env("VITESSE_LEVEL", alloc)
-		if has_lv && len(lv_file) > 0 {
-			err_buf: [200]u8
-			ok, _ := level_load(current_level, lv_file, err_buf[:])
-			if ok do current_track = CUSTOM_TRACK
-			memory.free(lv_file, alloc)
-		}
-		if current_track < 0 || current_track > CUSTOM_TRACK do current_track = 0
-		load_track(current_track)
-		s := track_state.start_s
-		f_idx := 0
-		last_piece := -2
-
-		// Optional direct ffmpeg pipe for .mp4 output on Linux
-		ff_active := false
-		ff_proc: os.Process
-		ff_write: os.File
-		#if target.OS != .Windows {
-			if strings.has_suffix(fly_dir, ".mp4") {
-				r_pipe, w_pipe, p_err := os.pipe()
-				if p_err == .None {
-					size_arg := frame_format("{}x{}", rl.GetRenderWidth(), rl.GetRenderHeight())
-					cmd_full := [23]string{
-						"ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba",
-						"-s", size_arg, "-r", "60", "-i", "-", "-c:v", "libx264", "-preset", "veryfast",
-						"-crf", "20", "-pix_fmt", "yuv420p", fly_dir,
-					}
-					ph, s_err := os.process_start(os.Process_Desc{command = cmd_full[:], stdin = r_pipe})
-					_ = os.close(r_pipe)
-					if s_err == .None {
-						ff_proc = ph
-						ff_write = w_pipe
-						ff_active = true
-					} else {
-						_ = os.close(w_pipe)
-					}
-				}
-			}
-		}
-
-		for s < track_state.finish_s + 30.0 && !rl.WindowShouldClose() {
-			reset_frame_arena()
-			k := fabs_f32(sample_at(s + 15.0).k)
-			s += (62.0 - clamp_f32(k * 2500.0, 0.0, 30.0)) / 60.0
-			if current_track == CUSTOM_TRACK {
-				pc := level_piece_at(current_level, s)
-				if pc != last_piece && pc >= 0 {
-					format.println("PIECE {} frame {}", pc, f_idx)
-					last_piece = pc
-				}
-			}
-			game_camera.position = track_position(s - 18.0, 0.0, track_height(s - 18.0) + 8.0)
-			game_camera.target = track_position(s + 22.0, 0.0, track_height(s + 22.0) + 1.0)
-			game_camera.up = v3(0, 1, 0)
-			game_camera.fovy = 65.0
-			game_camera.projection = rl.CAMERA_PERSPECTIVE
-			rl.SetShaderValue(fog_shader, loc_view_pos, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
-			if rider_loaded do rl.SetShaderValue(rider_shader, loc_rider_view, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
-			rl.BeginDrawing()
-			rl.ClearBackground(current_theme().fog)
-			draw_sky()
-			rl.BeginMode3D(game_camera)
-			draw_world(s, nil, false, false, 0.0)
-			rl.EndMode3D()
-			draw_text_f(frame_format("{}   {:4.0} m", current_track_name(), s - track_state.start_s), 20, 16, 24, rl.WHITE)
-			if ff_active {
-				rw := rl.GetRenderWidth()
-				rh := rl.GetRenderHeight()
-				rl.rlDrawRenderBatchActive()
-				pixels := rl.rlReadScreenPixels(rw, rh)
-				if pixels != nil {
-					total := int(rw) * int(rh) * 4
-					done := 0
-					for done < total {
-						n, w_err := os.write(ff_write, pixels[done:total])
-						if w_err != .None || n <= 0 do break
-						done += n
-					}
-					rl.MemFree(rawptr(pixels))
-				}
-				f_idx += 1
-			} else {
-				im := rl.LoadImageFromScreen()
-				_ = rl.ExportImage(im, frame_cstring("{}/f{:05}.png", fly_dir, f_idx))
-				f_idx += 1
-				rl.UnloadImage(im)
-			}
-			rl.EndDrawing()
-		}
-		if ff_active {
-			_ = os.close(ff_write)
-			_, _ = os.process_wait(&ff_proc)
-			_ = os.process_close(&ff_proc)
-		}
+		run_flyover_capture(fly_dir)
 		rl.CloseWindow()
 		return 0
 	}
-
-	// Debug mode: VITESSE_RIDERSHOT
-	rider_shot, has_rider_shot := os.lookup_env("VITESSE_RIDERSHOT", alloc)
-	if has_rider_shot && len(rider_shot) > 0 && rider_loaded {
+	if rider_shot, ok := os.lookup_env("VITESSE_RIDERSHOT", alloc); ok && len(rider_shot) > 0 && rider_loaded {
 		defer memory.free(rider_shot, alloc)
-		rt := rl.LoadRenderTexture(720, 900)
-		Rider_View :: struct { name: string, pos: rl.Vector3, ty: f32, fov: f32 }
-		views := [6]Rider_View{
-			{"face", {2.9, 1.3, 1.5}, 0.75, 39.6},
-			{"profil", {0.1, 1.0, 3.3}, 0.75, 39.6},
-			{"dos", {-2.2, 1.6, -2.6}, 0.75, 39.6},
-			{"tete", {1.3, 1.65, 0.9}, 1.45, 23.9},
-			{"pieds", {1.0, 0.5, 1.1}, 0.15, 33.4},
-			{"loin", {7.0, 3.0, 3.5}, 0.75, 39.6},
-		}
-		ps := Pose{crouch = 0.25}
-		set_rider_fog(v3(0.55, 0.65, 0.8), 0.0)
-		for v in views {
-			reset_frame_arena()
-			c := rl.Camera3D{v.pos, v3(0, v.ty, 0), v3(0, 1, 0), v.fov, rl.CAMERA_PERSPECTIVE}
-			rl.SetShaderValue(rider_shader, loc_rider_view, &c.position, rl.SHADER_UNIFORM_VEC3)
-			rl.BeginTextureMode(rt)
-			rl.ClearBackground(rl.Color{140, 166, 204, 255})
-			rl.BeginMode3D(c)
-			rl.rlDisableBackfaceCulling()
-			draw_rider(v3(0, 0, 0), 0.0, 0.0, 0.0, ps, rl.WHITE)
-			rl.rlEnableBackfaceCulling()
-			rl.EndMode3D()
-			rl.EndTextureMode()
-			im := rl.LoadImageFromTexture(rt.texture)
-			rl.ImageFlipVertical(&im)
-			_ = rl.ExportImage(im, frame_cstring("{}/rider_{}.png", rider_shot, v.name))
-			rl.UnloadImage(im)
-		}
+		run_rider_capture(rider_shot)
+		rl.CloseWindow()
+		return 0
+	}
+	if menu_shot, ok := os.lookup_env("VITESSE_MENUSHOT", alloc); ok && len(menu_shot) > 0 {
+		defer memory.free(menu_shot, alloc)
+		run_menu_capture(menu_shot)
 		rl.CloseWindow()
 		return 0
 	}
@@ -295,8 +458,7 @@ run_app :: proc() -> int {
 
 	if len(args) > 1 && strings.has_suffix(args[1], ".vrep") {
 		_ = open_viewer(args[1])
-	}
-	if len(args) > 1 && strings.has_suffix(args[1], ".vniv") && !has_shot {
+	} else if len(args) > 1 && strings.has_suffix(args[1], ".vniv") && !has_shot {
 		dest_buf: [1100]u8
 		dest, ok := levels_import_file(args[1], dest_buf[:])
 		if ok {
@@ -310,20 +472,17 @@ run_app :: proc() -> int {
 		}
 	}
 
-	editor_shot, has_editor_shot := os.lookup_env("VITESSE_EDITORSHOT", alloc)
-	if has_editor_shot && len(editor_shot) > 0 {
+	if editor_shot, ok := os.lookup_env("VITESSE_EDITORSHOT", alloc); ok && len(editor_shot) > 0 {
+		defer memory.free(editor_shot, alloc)
 		editor_debug_shots(editor_shot)
-		memory.free(editor_shot, alloc)
-		quit = true
+		rl.CloseWindow()
+		return 0
 	}
 
-	if !quit && !has_shot && !has_env("VITESSE_WINDOWED") {
-		rl.ToggleBorderlessWindowed()
-	}
-
-	mouse_idle: f32 = 0.0
-	nshot := 0
+	quit := false
 	air_frames := 0
+	nshot := 0
+	mouse_idle: f32 = 0.0
 	fall_fade: f32 = 0.0
 
 	for !rl.WindowShouldClose() && !quit {
@@ -331,6 +490,12 @@ run_app :: proc() -> int {
 		dt := rl.GetFrameTime()
 		if dt > 0.05 do dt = 0.05
 		if rl.IsKeyPressed(rl.KEY_F11) do rl.ToggleBorderlessWindowed()
+		if rl.IsKeyPressed(rl.KEY_F2) {
+			stop_motion_enabled = !stop_motion_enabled
+			msg := "Stop-motion 12 i/s activé (F2)" if stop_motion_enabled else "Animation fluide activée (F2)"
+			set_status(msg)
+			add_popup(msg, rl.Color{255, 215, 90, 255})
+		}
 
 		md := rl.GetMouseDelta()
 		if md.x != 0.0 || md.y != 0.0 || rl.IsMouseButtonDown(rl.MOUSE_BUTTON_LEFT) || rl.IsMouseButtonDown(rl.MOUSE_BUTTON_RIGHT) || rl.GetMouseWheelMove() != 0.0 {
@@ -363,48 +528,16 @@ run_app :: proc() -> int {
 			} else {
 				air_frames = 0
 			}
-			if (frame_num % 150) == 0 {
-				rl.TakeScreenshot(frame_cstring("shot{:03}.png", frame_num / 150))
-			}
-			if video_mode {
-				rl.TakeScreenshot(frame_cstring("v{:05}.png", frame_num))
-			}
+			if (frame_num % 150) == 0 do rl.TakeScreenshot(frame_cstring("shot{:03}.png", frame_num / 150))
+			if video_mode do rl.TakeScreenshot(frame_cstring("v{:05}.png", frame_num))
 			if frame_num > shot_frames do quit = true
 		}
 
 		status_timer -= dt
+		if rl.IsFileDropped() do handle_dropped_files()
 
-		if rl.IsFileDropped() {
-			fl := rl.LoadDroppedFiles()
-			last_buf: [1200]u8
-			last_len := 0
-			nimp := 0
-			for i in 0 ..< int(fl.count) {
-				p := from_cstring(fl.paths[i])
-				if strings.has_suffix(p, ".vniv") {
-					levels_handle_drop(p)
-					continue
-				}
-				if !strings.has_suffix(p, ".vrep") {
-					set_status(frame_format("Ni replay (.vrep) ni niveau (.vniv) : {}", path.base_name(p)))
-					continue
-				}
-				dest_buf: [1200]u8
-				dest, ok := import_replay(p, dest_buf[:])
-				if ok {
-					last_len = copy_into_buffer(last_buf[:], dest)
-					nimp += 1
-				}
-			}
-			rl.UnloadDroppedFiles(fl)
-			if nimp > 0 && open_viewer(transmute(string)(last_buf[:last_len])) {
-				last_str := transmute(string)(last_buf[:last_len])
-				if nimp > 1 do set_status(frame_format("{} replays importes", nimp))
-				else do set_status(frame_format("Replay importe : {}", path.base_name(last_str)))
-			}
-		}
-
-		if screen_state == .Tricks {
+		switch screen_state {
+		case .Tricks:
 			menu_flyover(dt)
 			tricks_time += dt
 			update_demos(dt)
@@ -412,19 +545,19 @@ run_app :: proc() -> int {
 				screen_state = .Menu
 				menu_time = 0.0
 			}
-		} else if screen_state == .Replays {
+		case .Replays:
 			menu_flyover(dt)
 			update_replay_browser(dt)
-		} else if screen_state == .View {
+		case .View:
 			update_viewer(dt)
-		} else if screen_state == .Editor {
+		case .Editor:
 			editor_update(dt)
 			if screen_state == .Menu || screen_state == .Levels do levels_open()
 			if screen_state != .Editor && screen_state != .Count && screen_state != .Run do loaded_track = -1
-		} else if screen_state == .Levels {
+		case .Levels:
 			menu_flyover(dt)
 			levels_update(dt)
-		} else if screen_state == .Menu {
+		case .Menu:
 			if current_track >= MENU_TRACK_COUNT do current_track = menu_track
 			if rl.IsKeyPressed(rl.KEY_A) || rl.IsKeyPressed(rl.KEY_Q) || rl.IsKeyPressed(rl.KEY_LEFT) {
 				current_track = (current_track + MENU_TRACK_COUNT - 1) % MENU_TRACK_COUNT
@@ -451,129 +584,27 @@ run_app :: proc() -> int {
 			} else if rl.IsKeyPressed(rl.KEY_ENTER) || rl.IsKeyPressed(rl.KEY_SPACE) {
 				reset_run(true)
 			}
-		} else if rl.IsKeyPressed(rl.KEY_ESCAPE) {
-			finalize_replay()
-			if current_track == CUSTOM_TRACK && editor_testing do editor_return_from_test()
-			else if current_track == CUSTOM_TRACK do levels_open()
-			else {
-				screen_state = .Menu
-				refresh_best_times()
-				menu_s = 0.0
-				menu_time = 0.0
-			}
-		} else if screen_state == .Finish && editor_testing && (rl.IsKeyPressed(rl.KEY_ENTER) || rl.IsKeyPressed(rl.KEY_KP_ENTER)) {
-			editor_return_from_test()
-		} else if screen_state == .Finish && !editor_testing && (rl.IsKeyPressed(rl.KEY_V) || rl.IsKeyPressed(rl.KEY_F)) {
-			view := rl.IsKeyPressed(rl.KEY_V)
-			finalize_replay()
-			if last_replay_path_len == 0 {
-				set_status("Pas de replay pour cette course")
+		case .Count, .Run, .Finish:
+			if rl.IsKeyPressed(rl.KEY_ESCAPE) {
+				finalize_replay()
+				if current_track == CUSTOM_TRACK && editor_testing do editor_return_from_test()
+				else if current_track == CUSTOM_TRACK do levels_open()
+				else { screen_state = .Menu; refresh_best_times(); menu_s = 0.0; menu_time = 0.0 }
+			} else if screen_state == .Finish && editor_testing && (rl.IsKeyPressed(rl.KEY_ENTER) || rl.IsKeyPressed(rl.KEY_KP_ENTER)) {
+				editor_return_from_test()
+			} else if screen_state == .Finish && !editor_testing && (rl.IsKeyPressed(rl.KEY_V) || rl.IsKeyPressed(rl.KEY_F)) {
+				view := rl.IsKeyPressed(rl.KEY_V)
+				finalize_replay()
+				if last_replay_path_len == 0 {
+					set_status("Pas de replay pour cette course")
+				} else {
+					lrp := transmute(string)(last_replay_path[:last_replay_path_len])
+					if view do _ = open_viewer(lrp)
+					else { dest_buf: [1200]u8; _, _ = keep_replay(lrp, dest_buf[:]) }
+				}
 			} else {
-				lrp := transmute(string)(last_replay_path[:last_replay_path_len])
-				if view do _ = open_viewer(lrp)
-				else {
-					dest_buf: [1200]u8
-					_, _ = keep_replay(lrp, dest_buf[:])
-				}
+				step_run_frame(input, dt)
 			}
-		} else {
-			if rl.IsKeyPressed(rl.KEY_R) do reset_run(false)
-			training := current_track == TRAINING_TRACK
-			if training && rl.IsKeyPressed(rl.KEY_T) do slowmo_enabled = !slowmo_enabled
-			pdt := dt * 0.35 if (training && slowmo_enabled) else dt
-			if screen_state == .Count {
-				countdown_timer -= dt
-				if countdown_timer <= 0.0 {
-					screen_state = .Run
-					add_popup("GO !", rl.Color{80, 255, 120, 255})
-				}
-				update_camera(dt, true)
-			} else {
-				nsub := int(math.ceiling(pdt / (1.0 / 240.0)))
-				if nsub < 1 do nsub = 1
-				sd := pdt / f32(nsub)
-				for k in 0 ..< nsub {
-					pin := input
-					if k > 0 {
-						pin.up_pressed = false
-						pin.k_pressed = false
-						pin.l_pressed = false
-					}
-					if screen_state == .Finish do pin = Input{}
-					step_player(&player_state, pin, sd)
-					if rec_active {
-						rep_time += sd
-						record_frames()
-					}
-					if screen_state == .Finish && rec_active && rep_time > rec_finish_time + 2.5 {
-						finalize_replay()
-					}
-					if screen_state == .Run && training {
-						if player_state.s >= track_state.finish_s {
-							dy := player_state.y - track_height(player_state.s)
-							player_state.s = track_state.start_s + (player_state.s - track_state.finish_s)
-							player_state.prev_s = player_state.s
-							player_state.y = track_height(player_state.s) + dy
-							for i in 0 ..< track_state.object_count {
-								track_state.objects[i].used = false
-								track_state.objects[i].passed = false
-							}
-							for i in 0 ..< MAX_PARTICLES do particles[i].life = 0.0
-							reset_snow()
-						}
-					} else if screen_state == .Run {
-						run_time += sd
-						ghost_time = run_time
-						for ghost_rec_count < MAX_GHOST_FRAMES && run_time >= f32(ghost_rec_count) / f32(GHOST_HZ) {
-							ghost_rec_frames[ghost_rec_count] = Ghost_Frame{
-								s     = player_state.s,
-								x     = player_state.x,
-								y     = player_state.y,
-								a     = player_state.a,
-								pitch = player_state.pitch,
-							}
-							ghost_rec_count += 1
-						}
-						if checkpoint_index < CHECKPOINT_COUNT && player_state.s >= track_state.checkpoints[checkpoint_index] {
-							current_splits[checkpoint_index] = run_time
-							if ghost_best.has_data {
-								split_delta = run_time - ghost_best.splits[checkpoint_index]
-								split_show_timer = 3.0
-							}
-							checkpoint_index += 1
-						}
-						if player_state.s >= track_state.finish_s {
-							finish_time = run_time - (player_state.s - track_state.finish_s) / fmax_f32(5.0, player_state.dsdt)
-							screen_state = .Finish
-							rec_finished = true
-							rec_finish_time = rep_time - (run_time - finish_time)
-							previous_best = ghost_best.best if ghost_best.has_data else -1.0
-							if !editor_testing && (!ghost_best.has_data || finish_time < ghost_best.best) {
-								is_new_record = true
-								ghost_best.has_data = true
-								ghost_best.best = finish_time
-								ghost_best.splits = current_splits
-								ghost_best.frame_count = ghost_rec_count
-								for gi in 0 ..< ghost_rec_count {
-									ghost_best.frames[gi] = ghost_rec_frames[gi]
-								}
-								write_save(current_track)
-							}
-							add_popup("NOUVEAU RECORD !" if is_new_record else "ARRIVEE", rl.Color{255, 220, 60, 255} if is_new_record else rl.WHITE)
-						}
-					} else {
-						ghost_time += sd
-						player_state.v *= 1.0 - 1.2 * sd
-						player_state.vh *= 1.0 - 1.2 * sd
-					}
-				}
-				update_camera(dt, false)
-			}
-			update_effects(pdt, screen_state != .Count)
-			spd := player_speed(&player_state)
-			w_vol := clamp_f32(math.pow(clamp_f32((spd - 5.0) / 110.0, 0.0, 1.0), f32(1.3)) * 0.55 + (f32(0.12) if player_state.boosting else f32(0.0)), 0.0, 0.8)
-			w_cut := 0.015 + 0.2 * clamp_f32(spd / 120.0, 0.0, 1.0)
-			set_wind_audio(w_vol, w_cut)
 		}
 
 		if screen_state == .Tricks do render_demos()
@@ -595,62 +626,28 @@ run_app :: proc() -> int {
 		draw_world(player_state.s if with_player else menu_s, &player_state if with_player else nil, with_player, in_game && screen_state != .Count && current_track != TRAINING_TRACK, ghost_time)
 		rl.EndMode3D()
 
-		w := rl.GetScreenWidth()
-		hh := rl.GetScreenHeight()
+		w, hh := rl.GetScreenWidth(), rl.GetScreenHeight()
 		fall_fade = clamp_f32(player_state.fall_t / 0.9, 0.0, 1.0) if player_state.fall_t > 0.0 else fmax_f32(0.0, fall_fade - dt * 3.0)
 		if fall_fade > 0.0 && (in_game || screen_state == .View) {
 			rl.DrawRectangle(0, 0, w, hh, rl.Fade(current_theme().abyss, fall_fade * 0.9))
 		}
 
-		if in_game {
+		switch screen_state {
+		case .Count, .Run, .Finish:
 			draw_speed_fx(dt, player_speed(&player_state), player_state.boosting)
 			draw_hud()
 			if screen_state == .Count {
-				n := int(math.ceiling(countdown_timer / 0.5))
-				draw_text_center_shadow(frame_format("{}", n), w / 2, hh / 2 - 100, 140, rl.WHITE)
-			}
-			if screen_state == .Finish {
-				custom := current_track == CUSTOM_TRACK
-				keys := "R : recommencer    ENTREE / ECHAP : retour a l'editeur" if editor_testing else (
-					"R : recommencer    V : revoir    F : garder le replay    ECHAP : mes niveaux" if custom else
-					"R : recommencer    V : revoir    F : garder le replay    ECHAP : menu")
-				bw := measure_text_f(keys, 20) + 40
-				if bw < 600 do bw = 600
-				top: i32 = 34 if custom else 0
-				rl.DrawRectangle(w / 2 - bw / 2, hh / 2 - 110 - top, bw, 200 + top, rl.Color{0, 0, 0, 170})
-				if custom {
-					nm := level_name_string(current_level)
-					if len(nm) == 0 do nm = "Niveau sans nom"
-					ns: i32 = 26
-					for ns > 12 && measure_text_f(nm, ns) > bw - 30 do ns -= 1
-					draw_text_center_shadow(nm, w / 2, hh / 2 - 110 - top + 12, ns, rl.Color{255, 200, 80, 255})
-				}
-				draw_text_center_shadow(format_time(finish_time), w / 2, hh / 2 - 90, 70, rl.Color{255, 220, 60, 255} if is_new_record else rl.WHITE)
-				if editor_testing {
-					draw_text_center_shadow("TEST TERMINE (aucun record enregistre)", w / 2, hh / 2 - 10, 26, rl.Color{200, 220, 255, 255})
-				} else if is_new_record && previous_best > 0.0 {
-					draw_text_center_shadow(frame_format("{:+.3}  NOUVEAU RECORD", finish_time - previous_best), w / 2, hh / 2 - 10, 26, rl.Color{80, 255, 120, 255})
-				} else if is_new_record {
-					draw_text_center_shadow("PREMIER TEMPS ENREGISTRE", w / 2, hh / 2 - 10, 26, rl.Color{80, 255, 120, 255})
-				} else {
-					draw_text_center_shadow(frame_format("{:+.3}  (record {})", finish_time - ghost_best.best, format_time(ghost_best.best)), w / 2, hh / 2 - 10, 26, rl.Color{255, 100, 100, 255})
-				}
-				draw_text_center_shadow(keys, w / 2, hh / 2 + 40, 20, rl.Color{220, 230, 255, 255})
+				draw_text_center_shadow(frame_format("{}", int(math.ceiling(countdown_timer / 0.5))), w / 2, hh / 2 - 100, 140, rl.WHITE)
+			} else if screen_state == .Finish {
+				draw_finish_overlay(w, hh)
 			}
 			draw_status()
-		} else if screen_state == .View {
-			draw_speed_fx(dt, player_state.v, player_state.boosting)
-			draw_viewer_hud()
-		} else if screen_state == .Replays {
-			draw_replay_browser()
-		} else if screen_state == .Tricks {
-			draw_tricks_screen()
-		} else if screen_state == .Levels {
-			levels_draw()
-		} else {
-			draw_menu()
-			draw_updater()
-			draw_status()
+		case .View:    draw_speed_fx(dt, player_state.v, player_state.boosting); draw_viewer_hud()
+		case .Replays: draw_replay_browser()
+		case .Tricks:  draw_tricks_screen()
+		case .Levels:  levels_draw()
+		case .Menu:    draw_menu(); draw_updater(); draw_status()
+		case .Editor:
 		}
 		rl.DrawFPS(w - 90, 10)
 		rl.EndDrawing()

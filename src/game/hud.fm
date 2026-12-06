@@ -233,7 +233,7 @@ update_camera :: proc "contextless" (dt: f32, snap_in: bool) {
 	cam_dist := 6.5 + spd * 0.02
 	cam_h := 4.0 + spd * 0.015
 	pp := player_position(&player_state)
-	want := rl.vector3_add(rl.vector3_subtract(pp, rl.vector3_scale(dir, cam_dist)), v3(0, cam_h, 0))
+	want := v3_add(v3_sub(pp, v3_scale(dir, cam_dist)), v3(0, cam_h, 0))
 	if camera_snap_requested {
 		snap = true
 		camera_snap_requested = false
@@ -246,7 +246,7 @@ update_camera :: proc "contextless" (dt: f32, snap_in: bool) {
 	gh := ground_height(player_state.s - cam_dist, player_state.x)
 	if has_ground(gh) && want.y < gh + 0.8 do want.y = gh + 0.8
 	look := 32.0 + spd * 0.12
-	target := rl.vector3_add(pp, rl.vector3_scale(dir, look))
+	target := v3_add(pp, v3_scale(dir, look))
 	gp := ground_height(player_state.s, player_state.x)
 	if !has_ground(gp) do gp = track_height(player_state.s)
 	target.y = player_state.y + 0.5 + (track_height(player_state.s + look) - gp) * 0.85
@@ -276,14 +276,14 @@ update_effects :: proc "contextless" (dt: f32, running: bool) {
 		if q.life <= 0.0 do continue
 		q.life -= dt
 		q.vel.y -= 12.0 * dt
-		q.pos = rl.vector3_add(q.pos, rl.vector3_scale(q.vel, dt))
+		q.pos = v3_add(q.pos, v3_scale(q.vel, dt))
 	}
 
-	fwd := rl.vector3_normalize(rl.vector3_subtract(game_camera.target, game_camera.position))
+	fwd := v3_norm(v3_sub(game_camera.target, game_camera.position))
 	for i in 0 ..< SNOW_COUNT {
 		snow_particles[i].y += theme.part_fall * dt
-		d := rl.vector3_subtract(snow_particles[i], game_camera.position)
-		if rl.vector3_dot(d, fwd) < -2.0 || rl.vector3_length(d) > 260.0 {
+		d := v3_sub(snow_particles[i], game_camera.position)
+		if v3_dot(d, fwd) < -2.0 || v3_len(d) > 260.0 {
 			s := player_state.s + frange(30.0, 230.0)
 			hw := half_width(s) + 15.0
 			snow_particles[i] = track_position_ground(s, frange(-hw, hw), frange(0.3, 15.0))
@@ -302,20 +302,20 @@ update_effects :: proc "contextless" (dt: f32, running: bool) {
 		for spray_accumulator > 1.0 {
 			spray_accumulator -= 1.0
 			side := frange(-1.0, 1.0) if player_state.off_track else (f32(-1.0) if player_state.steer > 0.0 else f32(1.0))
-			v := rl.vector3_add(rl.vector3_scale(vel, 0.75), rl.vector3_scale(r, side * frange(4.0, 12.0)))
+			v := v3_add(v3_scale(vel, 0.75), v3_scale(r, side * frange(4.0, 12.0)))
 			v.y += frange(2.0, 6.0)
-			spawn_particle(rl.vector3_add(pos, v3(frange(-0.3, 0.3), 0.1, frange(-0.3, 0.3))), v, frange(0.25, 0.55), frange(0.06, 0.16), theme.spray)
+			spawn_particle(v3_add(pos, v3(frange(-0.3, 0.3), 0.1, frange(-0.3, 0.3))), v, frange(0.25, 0.55), frange(0.06, 0.16), theme.spray)
 		}
 	}
 	if player_state.boosting {
 		sm := sample_at(player_state.s)
 		vel := player_velocity(&player_state)
 		d := track_direction(sm.psi - player_state.a)
-		pos := rl.vector3_add(player_position(&player_state), v3(0, 0.6, 0))
+		pos := v3_add(player_position(&player_state), v3(0, 0.6, 0))
 		for _ in 0 ..< 3 {
 			spawn_particle(
-				rl.vector3_subtract(pos, rl.vector3_scale(d, 0.6)),
-				rl.vector3_add(rl.vector3_scale(vel, 0.93), v3(frange(-2.0, 2.0), frange(-1.0, 2.0), frange(-2.0, 2.0))),
+				v3_sub(pos, v3_scale(d, 0.6)),
+				v3_add(v3_scale(vel, 0.93), v3(frange(-2.0, 2.0), frange(-1.0, 2.0), frange(-2.0, 2.0))),
 				frange(0.12, 0.25),
 				frange(0.08, 0.18),
 				rl.Color{0, u8(frange(180.0, 255.0)), 255, 255},
@@ -598,23 +598,26 @@ draw_menu :: proc() {
 	rl.DrawRectangleGradientV(0, 0, w, hh, rl.Color{8, 16, 34, 170}, rl.Color{8, 16, 34, 90})
 	draw_text_center_shadow("VITESSE", w / 2, 28, 96, rl.WHITE)
 	draw_text_center_shadow("Choisis ta piste avec Q / D", w / 2, 132, 22, rl.Color{210, 225, 255, 255})
-	names := [MENU_TRACK_COUNT]string{"Initiation", "Couloir", "Vertige", "Canyon", "Archipel", "Néon", "Entraînement"}
+	cols := 5
+	card_w: i32 = 204
+	card_gap: i32 = 16
+	step_x := card_w + card_gap
 	for i in 0 ..< MENU_TRACK_COUNT {
-		row := 0 if i < 4 else 1
-		col := i if i < 4 else i - 4
-		nrow := MENU_TRACK_COUNT - 4 if row != 0 else 4
-		x := w / 2 - i32(nrow * 228 - 20) / 2 + i32(col * 228)
-		y := i32(172 + row * 100)
+		row := i / cols
+		col := i % cols
+		nrow := cols if (row + 1) * cols <= MENU_TRACK_COUNT else MENU_TRACK_COUNT - row * cols
+		x := w / 2 - (i32(nrow) * step_x - card_gap) / 2 + i32(col) * step_x
+		y := i32(170 + row * 100)
 		sel := i == current_track
-		r := rl.Rectangle{f32(x), f32(y), 208.0, 88.0}
+		r := rl.Rectangle{f32(x), f32(y), f32(card_w), 88.0}
 		rl.DrawRectangleRounded(r, 0.14, 6, rl.Color{255, 122, 24, 240} if sel else rl.Color{10, 14, 26, 170})
 		if sel do rl.DrawRectangleRoundedLinesEx(r, 0.14, 6, 3.0, rl.WHITE)
 		sub := rl.Color{255, 240, 225, 255} if sel else rl.Color{175, 190, 215, 255}
 		top_txt := "MODE LIBRE" if i == TRAINING_TRACK else frame_format("PISTE {}", i + 1)
-		draw_text_center(top_txt, x + 104, y + 10, 16, sub)
-		draw_text_center(names[i], x + 104, y + 31, 28, rl.WHITE)
+		draw_text_center(top_txt, x + card_w / 2, y + 10, 16, sub)
+		draw_text_center(MENU_TRACKS[i].menu_name, x + card_w / 2, y + 31, 26, rl.WHITE)
 		bot_txt := "tricks, sans chrono" if i == TRAINING_TRACK else (frame_format("record {}", format_time(best_times[i])) if best_times[i] > 0.0 else "pas encore de temps")
-		draw_text_center(bot_txt, x + 104, y + 64, 16, sub)
+		draw_text_center(bot_txt, x + card_w / 2, y + 64, 15, sub)
 	}
 
 	px := w / 2 - 470
@@ -655,20 +658,20 @@ draw_sky :: proc() {
 	theme := current_theme()
 	w := rl.GetScreenWidth()
 	hh := rl.GetScreenHeight()
-	f := rl.vector3_subtract(game_camera.target, game_camera.position)
+	f := v3_sub(game_camera.target, game_camera.position)
 	f.y = 0.0
-	if rl.vector3_length(f) < 1e-3 do f = v3(0, 0, 1)
-	f = rl.vector3_normalize(f)
-	hy := rl.GetWorldToScreen(rl.vector3_add(game_camera.position, rl.vector3_scale(f, 5000.0)), game_camera).y
+	if v3_len(f) < 1e-3 do f = v3(0, 0, 1)
+	f = v3_norm(f)
+	hy := rl.GetWorldToScreen(v3_add(game_camera.position, v3_scale(f, 5000.0)), game_camera).y
 	hy = clamp_f32(hy, f32(-hh), 2.0 * f32(hh))
 	rl.DrawRectangleGradientV(0, i32(hy) - hh, w, hh, theme.sky_top, theme.fog)
 	rl.DrawRectangle(0, 0, w, i32(hy) - hh, theme.sky_top)
 	rl.DrawRectangleGradientV(0, i32(hy), w, hh / 2, theme.fog, theme.sky_bottom)
 	rl.DrawRectangle(0, i32(hy) + hh / 2, w, hh, theme.sky_bottom)
 	if !theme.sun do return
-	sd := rl.vector3_normalize(v3(0.25, 0.07, 1.0))
-	if rl.vector3_dot(sd, rl.vector3_normalize(rl.vector3_subtract(game_camera.target, game_camera.position))) < 0.2 do return
-	c := rl.GetWorldToScreen(rl.vector3_add(game_camera.position, rl.vector3_scale(sd, 5000.0)), game_camera)
+	sd := v3_norm(v3(0.25, 0.07, 1.0))
+	if v3_dot(sd, v3_norm(v3_sub(game_camera.target, game_camera.position))) < 0.2 do return
+	c := rl.GetWorldToScreen(v3_add(game_camera.position, v3_scale(sd, 5000.0)), game_camera)
 	r := f32(hh) * 0.16
 	if theme.sun_stripes {
 		y := -r

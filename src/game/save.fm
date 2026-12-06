@@ -19,27 +19,24 @@ level_records_dir_cache: [1100]u8
 level_records_dir_len: int
 
 save_dir :: proc() -> string {
-	if save_dir_cache_len > 0 {
-		return transmute(string)(save_dir_cache[:save_dir_cache_len])
-	}
+	if save_dir_cache_len > 0 do return transmute(string)(save_dir_cache[:save_dir_cache_len])
 	alloc := os.heap_allocator()
 	#if target.OS == .Windows {
 		app, found := os.lookup_env("APPDATA", alloc)
 		defer if len(app) > 0 do memory.free(app, alloc)
-		base := app if (found && len(app) > 0) else "."
-		text, _ := format.to_buffer(save_dir_cache[:], "{}/vitesse", base)
-		save_dir_cache_len = len(text)
+		t, _ := format.to_buffer(save_dir_cache[:], "{}/vitesse", app if (found && len(app) > 0) else ".")
+		save_dir_cache_len = len(t)
 	} else {
 		xdg, has_xdg := os.lookup_env("XDG_DATA_HOME", alloc)
 		defer if len(xdg) > 0 do memory.free(xdg, alloc)
 		home, has_home := os.lookup_env("HOME", alloc)
 		defer if len(home) > 0 do memory.free(home, alloc)
 		if has_xdg && len(xdg) > 0 {
-			text, _ := format.to_buffer(save_dir_cache[:], "{}/vitesse", xdg)
-			save_dir_cache_len = len(text)
+			t, _ := format.to_buffer(save_dir_cache[:], "{}/vitesse", xdg)
+			save_dir_cache_len = len(t)
 		} else if has_home && len(home) > 0 {
-			text, _ := format.to_buffer(save_dir_cache[:], "{}/.local/share/vitesse", home)
-			save_dir_cache_len = len(text)
+			t, _ := format.to_buffer(save_dir_cache[:], "{}/.local/share/vitesse", home)
+			save_dir_cache_len = len(t)
 		} else {
 			save_dir_cache_len = copy_into_buffer(save_dir_cache[:], "./vitesse-saves")
 		}
@@ -51,142 +48,85 @@ save_dir :: proc() -> string {
 
 level_save_path :: proc(hash_value: u32, buf: []u8) -> string {
 	if level_records_dir_len == 0 {
-		text, _ := format.to_buffer(level_records_dir_cache[:], "{}/records-niveaux", save_dir())
-		level_records_dir_len = len(text)
-		_ = os.make_directory_all(text)
+		t, _ := format.to_buffer(level_records_dir_cache[:], "{}/records-niveaux", save_dir())
+		level_records_dir_len = len(t)
+		_ = os.make_directory_all(t)
 	}
 	dir := transmute(string)(level_records_dir_cache[:level_records_dir_len])
-	path, _ := format.to_buffer(buf, "{}/{:08x}.sav", dir, hash_value)
-	return path
+	p, _ := format.to_buffer(buf, "{}/{:08x}.sav", dir, hash_value)
+	return p
 }
 
 save_path :: proc(track_index: int, buf: []u8) -> string {
-	if track_index == CUSTOM_TRACK {
-		return level_save_path(level_hash(current_level), buf)
-	}
-	path, _ := format.to_buffer(buf, "{}/piste{}.sav", save_dir(), track_index + 1)
-	return path
+	if track_index == CUSTOM_TRACK do return level_save_path(level_hash(current_level), buf)
+	p, _ := format.to_buffer(buf, "{}/piste{}.sav", save_dir(), track_index + 1)
+	return p
 }
 
-read_u32_le :: proc "contextless" (bytes: []u8, offset: int) -> u32 {
-	return u32(bytes[offset]) |
-		(u32(bytes[offset + 1]) << 8) |
-		(u32(bytes[offset + 2]) << 16) |
-		(u32(bytes[offset + 3]) << 24)
-}
-
-read_f32_le :: proc "contextless" (bytes: []u8, offset: int) -> f32 {
-	bits := read_u32_le(bytes, offset)
-	return transmute(f32)bits
-}
-
-write_u32_le :: proc "contextless" (bytes: []u8, offset: int, value: u32) {
-	bytes[offset] = u8(value & 0xFF)
-	bytes[offset + 1] = u8((value >> 8) & 0xFF)
-	bytes[offset + 2] = u8((value >> 16) & 0xFF)
-	bytes[offset + 3] = u8((value >> 24) & 0xFF)
-}
-
-write_f32_le :: proc "contextless" (bytes: []u8, offset: int, value: f32) {
-	write_u32_le(bytes, offset, transmute(u32)value)
-}
-
-level_best_time :: proc(hash_value: u32) -> f32 {
-	path_buf: [1200]u8
-	path := level_save_path(hash_value, path_buf[:])
+read_save_best :: proc(path: string) -> f32 {
 	alloc := os.heap_allocator()
 	data, err := os.read_entire_file(path, alloc)
 	if err != .None do return -1.0
 	defer memory.free(data, alloc)
-	if len(data) < 8 do return -1.0
-	if read_u32_le(data, 0) != SAVE_MAGIC do return -1.0
-	best := read_f32_le(data, 4)
-	if best > 0.0 do return best
-	return -1.0
+	r := Byte_Reader{data = data}
+	if br_u32(&r) != SAVE_MAGIC || r.err do return -1.0
+	best := br_f32(&r)
+	return best if (!r.err && best > 0.0) else -1.0
+}
+
+level_best_time :: proc(hash_value: u32) -> f32 {
+	buf: [1200]u8
+	return read_save_best(level_save_path(hash_value, buf[:]))
 }
 
 load_save :: proc(track_index: int) {
 	ensure_core_initialized()
 	ghost_best.has_data = false
 	ghost_best.frame_count = 0
-	path_buf: [1200]u8
-	path := save_path(track_index, path_buf[:])
+	buf: [1200]u8
 	alloc := os.heap_allocator()
-	data, err := os.read_entire_file(path, alloc)
+	data, err := os.read_entire_file(save_path(track_index, buf[:]), alloc)
 	if err != .None do return
 	defer memory.free(data, alloc)
 
-	header_size := 4 + 4 + 4 * CHECKPOINT_COUNT + 4
-	if len(data) < header_size do return
-	if read_u32_le(data, 0) != SAVE_MAGIC do return
-	best := read_f32_le(data, 4)
+	r := Byte_Reader{data = data}
+	if br_u32(&r) != SAVE_MAGIC do return
+	best := br_f32(&r)
 	splits: [CHECKPOINT_COUNT]f32
-	for i in 0 ..< CHECKPOINT_COUNT {
-		splits[i] = read_f32_le(data, 8 + i * 4)
-	}
-	count := i32(read_u32_le(data, 8 + CHECKPOINT_COUNT * 4))
-	if count < 0 || int(count) > MAX_GHOST_FRAMES do return
-	frame_bytes := int(count) * 20
-	if len(data) < header_size + frame_bytes do return
+	for i in 0 ..< CHECKPOINT_COUNT do splits[i] = br_f32(&r)
+	count := i32(br_u32(&r))
+	if r.err || count < 0 || int(count) > MAX_GHOST_FRAMES || len(data) - r.pos < int(count) * 20 do return
 
 	ghost_best.best = best
 	ghost_best.splits = splits
 	ghost_best.frame_count = int(count)
-	offset := header_size
 	for i in 0 ..< int(count) {
 		ghost_best.frames[i] = Ghost_Frame{
-			s     = read_f32_le(data, offset),
-			x     = read_f32_le(data, offset + 4),
-			y     = read_f32_le(data, offset + 8),
-			a     = read_f32_le(data, offset + 12),
-			pitch = read_f32_le(data, offset + 16),
+			s = br_f32(&r), x = br_f32(&r), y = br_f32(&r), a = br_f32(&r), pitch = br_f32(&r),
 		}
-		offset += 20
 	}
-	ghost_best.has_data = true
+	ghost_best.has_data = !r.err
 }
 
 write_save :: proc(track_index: int) {
-	path_buf: [1200]u8
-	path := save_path(track_index, path_buf[:])
-	header_size := 4 + 4 + 4 * CHECKPOINT_COUNT + 4
-	total_size := header_size + ghost_best.frame_count * 20
-	alloc := os.heap_allocator()
-	buffer, alloc_err := memory.allocate_bytes_non_zeroed(total_size, 1, alloc)
-	if alloc_err != .None do return
-	defer memory.free(buffer, alloc)
-
-	write_u32_le(buffer, 0, SAVE_MAGIC)
-	write_f32_le(buffer, 4, ghost_best.best)
-	for i in 0 ..< CHECKPOINT_COUNT {
-		write_f32_le(buffer, 8 + i * 4, ghost_best.splits[i])
-	}
-	write_u32_le(buffer, 8 + CHECKPOINT_COUNT * 4, u32(ghost_best.frame_count))
-	offset := header_size
+	buf: [1200]u8
+	bw := bw_make(32 + ghost_best.frame_count * 20)
+	defer bw_destroy(&bw)
+	bw_u32(&bw, SAVE_MAGIC)
+	bw_f32(&bw, ghost_best.best)
+	for i in 0 ..< CHECKPOINT_COUNT do bw_f32(&bw, ghost_best.splits[i])
+	bw_u32(&bw, u32(ghost_best.frame_count))
 	for i in 0 ..< ghost_best.frame_count {
 		f := ghost_best.frames[i]
-		write_f32_le(buffer, offset, f.s)
-		write_f32_le(buffer, offset + 4, f.x)
-		write_f32_le(buffer, offset + 8, f.y)
-		write_f32_le(buffer, offset + 12, f.a)
-		write_f32_le(buffer, offset + 16, f.pitch)
-		offset += 20
+		bw_f32(&bw, f.s); bw_f32(&bw, f.x); bw_f32(&bw, f.y); bw_f32(&bw, f.a); bw_f32(&bw, f.pitch)
 	}
-	_ = os.write_entire_file(path, buffer)
+	_ = os.write_entire_file(save_path(track_index, buf[:]), bw_slice(&bw))
 }
 
 refresh_best_times :: proc() {
-	path_buf: [1200]u8
-	alloc := os.heap_allocator()
+	buf: [1200]u8
 	for i in 0 ..< TRACK_COUNT {
-		best_times[i] = -1.0
-		path := save_path(i, path_buf[:])
-		data, err := os.read_entire_file(path, alloc)
-		if err != .None do continue
-		if len(data) >= 8 && read_u32_le(data, 0) == SAVE_MAGIC {
-			best_times[i] = read_f32_le(data, 4)
-		}
-		memory.free(data, alloc)
+		best_times[i] = read_save_best(save_path(i, buf[:]))
 	}
 }
 
@@ -194,13 +134,10 @@ ghost_at :: proc "contextless" (time_sec: f32) -> (frame: Ghost_Frame, ok: bool)
 	if !ghost_best.has_data || ghost_best.frame_count < 2 do return Ghost_Frame{}, false
 	fi := time_sec * f32(GHOST_HZ)
 	index := int(fi)
-	if index >= ghost_best.frame_count - 1 {
-		return ghost_best.frames[ghost_best.frame_count - 1], true
-	}
+	if index >= ghost_best.frame_count - 1 do return ghost_best.frames[ghost_best.frame_count - 1], true
 	if index < 0 do index = 0
 	frac := fi - f32(index)
-	a := ghost_best.frames[index]
-	b := ghost_best.frames[index + 1]
+	a, b := ghost_best.frames[index], ghost_best.frames[index + 1]
 	return Ghost_Frame{
 		s     = lerp_f32(a.s, b.s, frac),
 		x     = lerp_f32(a.x, b.x, frac),
