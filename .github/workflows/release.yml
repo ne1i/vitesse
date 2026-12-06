@@ -1,4 +1,4 @@
-# À chaque push sur main : build Linux + Windows avec Nix, puis release avec les deux exécutables.
+# À chaque push sur main : vérifications Nix puis build Linux + Windows et publication de la release.
 name: release
 
 on:
@@ -14,6 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v32
+
+      - name: Check
+        run: nix flake check
 
       - name: Build
         run: |

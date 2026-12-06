@@ -2,12 +2,12 @@
 
 ## Now
 
-- **Migration vers Formula** : réécrire le jeu, l'éditeur, les replays et les tests en Formula idiomatique avec génération d'exécutables natifs sans éditeur de liens externe.
+- **Outil de vérification du projet** : ajouter une commande Formula qui vérifie le format de `CHANGELOG.md`, des fragments dans `changelog.d/` et de `ROADMAP.md`, et assemble les versions.
 
 ## Next
 
-- **Outil de vérification du projet** : ajouter une commande Formula qui vérifie le format de `CHANGELOG.md`, des fragments dans `changelog.d/` et de `ROADMAP.md`, et assemble les versions.
+- **Icône et validation Windows PE32+** : intégrer la ressource d'icône Windows et vérifier l'exécution de `vitesse.exe` avec `raylib.dll` dans la chaîne de publication.
 
 ## Later
 
-- **Paquet Windows natif en Formula** : valider la génération PE32+ (`vitesse.exe`) et son icône dans la chaîne de publication.
+- **Empaquetage Linux portable autonome** : regrouper `vitesse-linux-x86_64` et `libraylib.so` dans une archive prête à lancer hors NixOS.

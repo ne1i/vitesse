@@ -1,0 +1,595 @@
+#module tests
+
+// Headless unit tests for the player level module (.vniv format, parser,
+// serializer, FNV-1a hash, limits, editing operations, Track1 equivalence, I/O).
+
+#import "std:format"
+#import "std:memory"
+#import "std:os"
+#import "std:strings"
+#import "../src/game"
+rl :: #import "../src/raylib"
+
+fails: int
+checks: int
+
+buf_a: []u8
+buf_b: []u8
+big_buf: []u8
+lv_a: ^game.Level
+lv_b: ^game.Level
+
+print_line :: proc(text: string) {
+	_, _ = os.write_string(os.stdout, text)
+	_, _ = os.write_string(os.stdout, "\n")
+}
+
+check_cond :: proc(cond: bool, msg: string, line: int = #line) {
+	checks += 1
+	if !cond {
+		fails += 1
+		out_buf: [1024]u8
+		s, _ := format.to_buffer(out_buf[:], "ECHEC tests/level_test.fm:{} : {}", line, msg)
+		print_line(s)
+	}
+}
+
+round_trip :: proc(lv: ^game.Level, what: string) {
+	na := game.level_serialize(lv, buf_a)
+	fmt_buf: [512]u8
+	s1, _ := format.to_buffer(fmt_buf[:], "{} : serialisation", what)
+	check_cond(na > 0, s1)
+	text_a := string(buf_a[:na])
+
+	err_buf: [512]u8
+	ok, err_msg := game.level_parse(lv_b, text_a, err_buf[:])
+	s2, _ := format.to_buffer(fmt_buf[:], "{} : parse ({})", what, err_msg)
+	check_cond(ok, s2)
+	s3, _ := format.to_buffer(fmt_buf[:], "{} : avertissements inattendus : {}", what, err_msg)
+	check_cond(len(err_msg) == 0, s3)
+
+	nb := game.level_serialize(lv_b, buf_b)
+	text_b := string(buf_b[:nb])
+	s4, _ := format.to_buffer(fmt_buf[:], "{} : aller-retour different", what)
+	check_cond(na == nb && text_a == text_b, s4)
+
+	s5, _ := format.to_buffer(fmt_buf[:], "{} : empreinte differente", what)
+	check_cond(game.level_hash(lv) == game.level_hash(lv_b), s5)
+}
+
+// Track1 from tracks.fm, piece by piece.
+track1_level :: proc(lv: ^game.Level) {
+	lv^ = {}
+	game.level_set_name(lv, "Copie initiation")
+	lv.start_slope = 10
+	lv.start_width = 24
+	game.level_add_piece(lv, .Segment, 220, 0, 18, 24, 0)
+	game.level_add_object(lv, .Pad, 120, 0, 0)
+	game.level_add_object(lv, .Pad, 190, 0, 0)
+	game.level_add_piece(lv, .Segment, 200, 40, 18, 24, 0)
+	game.level_add_object(lv, .Pad, 70, 8, 0)
+	game.level_add_object(lv, .Pad, 140, 8, 0)
+	game.level_add_object(lv, .Rock, 100, -6, 1.2)
+	game.level_add_object(lv, .Rock, 160, -3, 1.0)
+	game.level_add_piece(lv, .Segment, 180, -45, 20, 22, 0)
+	game.level_add_object(lv, .Pad, 90, -7, 0)
+	game.level_add_object(lv, .Rock, 50, 5, 1.0)
+	game.level_add_object(lv, .Rock, 130, 0, 1.2)
+	game.level_add_piece(lv, .Segment, 60, 0, 20, 22, 0)
+	game.level_add_piece(lv, .Segment, 40, 0, 6, 22, 0)
+	game.level_add_object(lv, .Pad, 22, 0, 0)
+	game.level_add_piece(lv, .Jump, 24, 0, 0, 0, 0)
+	game.level_add_piece(lv, .Segment, 140, 0, 20, 22, 0)
+	game.level_add_piece(lv, .Segment, 160, 0, 18, 22, 0)
+	game.level_add_piece(lv, .Segment, 30, 0, 14, 22, 0)
+	game.level_add_piece(lv, .Rollers, 360, 14, 7, 90, 0)
+	game.level_add_object(lv, .Rock, 110, -5, 1.0)
+	game.level_add_object(lv, .Rock, 200, 5, 1.0)
+	game.level_add_object(lv, .Pad, 270, 0, 0)
+	game.level_add_piece(lv, .Segment, 220, 70, 17, 20, 0)
+	game.level_add_object(lv, .Pad, 60, 6, 0)
+	game.level_add_object(lv, .Pad, 110, 6, 0)
+	game.level_add_object(lv, .Pad, 160, 6, 0)
+	game.level_add_object(lv, .Rock, 90, -2, 1.0)
+	game.level_add_object(lv, .Rock, 180, 2, 1.0)
+	game.level_add_piece(lv, .Segment, 120, 0, 24, 20, 0)
+	game.level_add_piece(lv, .Segment, 35, 0, 8, 20, 0)
+	game.level_add_object(lv, .Pad, 18, 3, 0)
+	game.level_add_piece(lv, .Jump, 28, 0, 0, 0, 0)
+	game.level_add_piece(lv, .Segment, 110, 0, 22, 20, 0)
+	game.level_add_piece(lv, .Segment, 200, -50, 18, 20, 0)
+	game.level_add_object(lv, .Pad, 80, -6, 0)
+	game.level_add_object(lv, .Pad, 150, -6, 0)
+	game.level_add_piece(lv, .Segment, 260, 0, 20, 20, 0)
+	for i in 0 ..< 6 {
+		x := f32(3.5) if (i % 2) != 0 else f32(-3.5)
+		game.level_add_object(lv, .Rock, 40 + f32(i) * 32, x, 1.1)
+	}
+	game.level_add_object(lv, .Pad, 235, 0, 0)
+	game.level_add_piece(lv, .Segment, 40, 0, 18, 20, 0)
+}
+
+test_track1 :: proc() {
+	alloc := os.heap_allocator()
+	lv, lv_err := memory.new(game.Level, alloc)
+	assert(lv_err == .None)
+	defer memory.free(lv, alloc)
+
+	track1_level(lv)
+	msg_buf: [256]u8
+	fmt_buf: [512]u8
+	ok_val, val_msg := game.level_validate(lv, msg_buf[:])
+	s1, _ := format.to_buffer(fmt_buf[:], "Track1 : validation ({})", val_msg)
+	check_cond(ok_val, s1)
+	round_trip(lv, "Track1")
+
+	err_buf: [256]u8
+	na := game.level_serialize(lv, buf_a)
+	ok_reparse, _ := game.level_parse(lv, string(buf_a[:na]), err_buf[:])
+	check_cond(ok_reparse, "Track1 : reparse")
+	game.level_build_track(lv)
+
+	smp, smp_err := memory.make_slice(game.Sample, game.MAX_SAMPLES, alloc)
+	assert(smp_err == .None)
+	defer memory.free_slice(smp, alloc)
+	obj, obj_err := memory.make_slice(game.Track_Object, game.MAX_OBJECTS, alloc)
+	assert(obj_err == .None)
+	defer memory.free_slice(obj, alloc)
+
+	n := game.track_state.sample_count
+	nobj := game.track_state.object_count
+	nlip := game.track_state.lip_count
+	finish_s := game.track_state.finish_s
+	start_s := game.track_state.start_s
+	lips: [32]f32
+	for i in 0 ..< n do smp[i] = game.track_state.samples[i]
+	for i in 0 ..< nobj do obj[i] = game.track_state.objects[i]
+	for i in 0 ..< nlip do lips[i] = game.track_state.lip_positions[i]
+
+	s2, _ := format.to_buffer(fmt_buf[:], "LvFinishS {} != T.finishS {}", game.level_finish_s(lv), finish_s)
+	check_cond(finish_s == game.level_finish_s(lv), s2)
+
+	k := 0
+	for i in 0 ..< lv.piece_count {
+		if lv.pieces[i].kind == .Jump {
+			s3, _ := format.to_buffer(fmt_buf[:], "tremplin {} : {} != {}", k, lips[k], game.level_piece_start(lv, i))
+			check_cond(k < nlip && lips[k] == game.level_piece_start(lv, i), s3)
+			k += 1
+		}
+	}
+
+	game.track_1()
+	s4, _ := format.to_buffer(fmt_buf[:], "T.n {} != {}", n, game.track_state.sample_count)
+	check_cond(game.track_state.sample_count == n, s4)
+	s5, _ := format.to_buffer(fmt_buf[:], "finishS {} != {}", finish_s, game.track_state.finish_s)
+	check_cond(game.track_state.finish_s == finish_s, s5)
+	check_cond(game.track_state.start_s == start_s, "startS")
+	s6, _ := format.to_buffer(fmt_buf[:], "nobj {} != {}", nobj, game.track_state.object_count)
+	check_cond(game.track_state.object_count == nobj, s6)
+	s7, _ := format.to_buffer(fmt_buf[:], "nlip {} != {}", nlip, game.track_state.lip_count)
+	check_cond(game.track_state.lip_count == nlip, s7)
+
+	bad := 0
+	limit := n if n < game.track_state.sample_count else game.track_state.sample_count
+	for i in 0 ..< limit {
+		if smp[i].h != game.track_state.samples[i].h ||
+		   smp[i].psi != game.track_state.samples[i].psi ||
+		   smp[i].px != game.track_state.samples[i].px ||
+		   smp[i].theta != game.track_state.samples[i].theta {
+			bad += 1
+		}
+	}
+	s8, _ := format.to_buffer(fmt_buf[:], "{} echantillons differents (h, psi, px, theta)", bad)
+	check_cond(bad == 0, s8)
+
+	bad_w := 0
+	finish_i := int(finish_s)
+	for i := 0; i <= finish_i && i < game.track_state.sample_count; i += 1 {
+		if smp[i].w != game.track_state.samples[i].w do bad_w += 1
+	}
+	s9, _ := format.to_buffer(fmt_buf[:], "{} largeurs differentes avant l'arrivee", bad_w)
+	check_cond(bad_w == 0, s9)
+
+	bad_o := 0
+	obj_limit := nobj if nobj < game.track_state.object_count else game.track_state.object_count
+	for i in 0 ..< obj_limit {
+		if obj[i].kind != game.track_state.objects[i].kind ||
+		   obj[i].s != game.track_state.objects[i].s ||
+		   obj[i].x != game.track_state.objects[i].x ||
+		   obj[i].radius != game.track_state.objects[i].radius {
+			bad_o += 1
+		}
+	}
+	s10, _ := format.to_buffer(fmt_buf[:], "{} objets differents", bad_o)
+	check_cond(bad_o == 0, s10)
+
+	summary, _ := format.to_buffer(fmt_buf[:], "Track1 : n={} finishS={:.0} nobj={} h[1000]={:.3} h[n-1]={:.3}",
+		n, finish_s, nobj, smp[1000].h, smp[n - 1].h)
+	print_line(summary)
+}
+
+test_new :: proc() {
+	game.level_new(lv_a)
+	msg_buf: [256]u8
+	fmt_buf: [512]u8
+	ok_val, val_msg := game.level_validate(lv_a, msg_buf[:])
+	s1, _ := format.to_buffer(fmt_buf[:], "LvNew : validation ({})", val_msg)
+	check_cond(ok_val, s1)
+	check_cond(lv_a.piece_count >= 5 && lv_a.object_count >= 5, "LvNew : trop petit")
+	round_trip(lv_a, "LvNew")
+
+	game.level_build_track(lv_a)
+	s2, _ := format.to_buffer(fmt_buf[:], "LvNew : T.n {}", game.track_state.sample_count)
+	check_cond(game.track_state.sample_count == 1 + game.LEVEL_START_LENGTH + game.level_total_length(lv_a) + game.LEVEL_END_LENGTH, s2)
+	check_cond(game.track_state.finish_s == game.level_finish_s(lv_a), "LvNew : finishS")
+	s3, _ := format.to_buffer(fmt_buf[:], "LvNew : nobj {} != {}", game.track_state.object_count, lv_a.object_count)
+	check_cond(game.track_state.object_count == lv_a.object_count, s3)
+	check_cond(game.track_state.name == game.level_name_string(lv_a), "LvNew : nom")
+	check_cond(game.track_state.lip_count == 1, "LvNew : un tremplin")
+
+	for i in 0 ..< lv_a.piece_count {
+		s := game.level_piece_start(lv_a, i)
+		plen := game.level_piece_length(&lv_a.pieces[i])
+		if plen > 0 {
+			s4, _ := format.to_buffer(fmt_buf[:], "LvPieceAt piece {}", i)
+			check_cond(game.level_piece_at(lv_a, s) == i && game.level_piece_at(lv_a, s + f32(plen) - 0.5) == i, s4)
+		}
+	}
+	check_cond(game.level_piece_at(lv_a, 10) == -1 && game.level_piece_at(lv_a, game.level_finish_s(lv_a) + 1) == -1, "LvPieceAt hors pieces")
+
+	for i in 0 ..< game.track_state.object_count {
+		found := false
+		for j in 0 ..< lv_a.object_count {
+			if game.level_object_s(lv_a, j) == game.track_state.objects[i].s && lv_a.objects[j].x == game.track_state.objects[i].x {
+				found = true
+			}
+		}
+		s5, _ := format.to_buffer(fmt_buf[:], "objet {} (s={}) introuvable", i, game.track_state.objects[i].s)
+		check_cond(found, s5)
+	}
+
+	na := game.level_serialize(lv_a, buf_a)
+	summary, _ := format.to_buffer(fmt_buf[:], "LvNew : {} pieces, {} objets, {} m, empreinte {:08x}",
+		lv_a.piece_count, lv_a.object_count, game.level_total_length(lv_a), game.level_hash(lv_a))
+	print_line(summary)
+	_, _ = os.write_string(os.stdout, string(buf_a[:na]))
+}
+
+test_twisted :: proc() {
+	txt :: "\xef\xbb\xbf# un commentaire avant l'en-tete\r\n" +
+		"\r\n" +
+		"   VITESSE-NIVEAU   1   \r\n" +
+		"nom    Mon niveau #2   \r\n" +
+		"THEME Canyon\r\n" +
+		"suspendu oui\r\n" +
+		"depart\t12.4\t30 # commentaire\r\n" +
+		"boost 1 2\r\n" +
+		"piste 123 7 50 3\r\n" +
+		"rocher 500 -40 9\r\n" +
+		"rocher 10,26 1.25\r\n" +
+		"tremplin -99\r\n" +
+		"inconnu 1 2 3\r\n" +
+		"vide 22.6 18 14 99\r\n" +
+		"bosses 250 14\r\n" +
+		"reprise 45\r\n" +
+		"sapin 0.04 -0.05\r\n"
+
+	err_buf: [1024]u8
+	fmt_buf: [512]u8
+	ok, err_msg := game.level_parse(lv_a, txt, err_buf[:])
+	s1, _ := format.to_buffer(fmt_buf[:], "tordu : parse ({})", err_msg)
+	check_cond(ok, s1)
+	print_line("tordu : avertissements :")
+	print_line(err_msg)
+	check_cond(len(err_msg) != 0, "tordu : avertissements attendus")
+	s2, _ := format.to_buffer(fmt_buf[:], "tordu : nom \"{}\"", game.level_name_string(lv_a))
+	check_cond(game.level_name_string(lv_a) == "Mon niveau #2", s2)
+	check_cond(lv_a.theme == .Canyon && lv_a.floating, "tordu : theme/suspendu")
+	s3, _ := format.to_buffer(fmt_buf[:], "tordu : depart {} {}", lv_a.start_slope, lv_a.start_width)
+	check_cond(lv_a.start_slope == 12 && lv_a.start_width == 30, s3)
+	s4, _ := format.to_buffer(fmt_buf[:], "tordu : npc {}", lv_a.piece_count)
+	check_cond(lv_a.piece_count == 5, s4)
+	s5, _ := format.to_buffer(fmt_buf[:], "tordu : piste {} {} {} {}",
+		lv_a.pieces[0].params[0], lv_a.pieces[0].params[1], lv_a.pieces[0].params[2], lv_a.pieces[0].params[3])
+	check_cond(lv_a.pieces[0].kind == .Segment && lv_a.pieces[0].params[0] == 125 && lv_a.pieces[0].params[1] == 5 &&
+		lv_a.pieces[0].params[2] == 45 && lv_a.pieces[0].params[3] == 6, s5)
+	check_cond(lv_a.pieces[1].kind == .Jump && lv_a.pieces[1].params[0] == -30, "tordu : tremplin")
+	s6, _ := format.to_buffer(fmt_buf[:], "tordu : vide {}", lv_a.pieces[2].params[0])
+	check_cond(lv_a.pieces[2].kind == .Gap && lv_a.pieces[2].params[0] == 23, s6)
+	check_cond(lv_a.pieces[3].kind == .Rollers && lv_a.pieces[3].params[2] == 7 && lv_a.pieces[3].params[3] == 70, "tordu : bosses")
+	s7, _ := format.to_buffer(fmt_buf[:], "tordu : nob {}", lv_a.object_count)
+	check_cond(lv_a.object_count == 3, s7)
+	s8, _ := format.to_buffer(fmt_buf[:], "tordu : rocher 1 {} {} {}", lv_a.objects[0].ds, lv_a.objects[0].x, lv_a.objects[0].radius)
+	check_cond(lv_a.objects[0].ds == 125 && lv_a.objects[0].x == -20 && lv_a.objects[0].radius == 3, s8)
+	s9, _ := format.to_buffer(fmt_buf[:], "tordu : rocher 2 {} {} {}", lv_a.objects[1].ds, lv_a.objects[1].x, lv_a.objects[1].radius)
+	check_cond(lv_a.objects[1].ds == 10.3 && lv_a.objects[1].x == 1.3 && lv_a.objects[1].radius == 1, s9)
+	s10, _ := format.to_buffer(fmt_buf[:], "tordu : sapin {} {} {}", lv_a.objects[2].piece, lv_a.objects[2].ds, lv_a.objects[2].x)
+	check_cond(lv_a.objects[2].kind == .Tree && lv_a.objects[2].piece == 4 && lv_a.objects[2].ds == 0 && lv_a.objects[2].x == -0.1, s10)
+	round_trip(lv_a, "tordu")
+	game.level_build_track(lv_a)
+	check_cond(game.track_state.theme == .Canyon && game.track_state.floating && game.track_state.respawn_count == 1 && game.track_state.lip_count == 1, "tordu : construction")
+
+	// Error cases: lv_b must remain untouched.
+	game.level_new(lv_b)
+	h0 := game.level_hash(lv_b)
+
+	ok_e1, msg_e1 := game.level_parse(lv_b, "", err_buf[:])
+	se1, _ := format.to_buffer(fmt_buf[:], "vide : {}", msg_e1)
+	check_cond(!ok_e1 && strings.contains(msg_e1, "VITESSE"), se1)
+
+	ok_e2, msg_e2 := game.level_parse(lv_b, "piste 100 0 10 20\n", err_buf[:])
+	se2, _ := format.to_buffer(fmt_buf[:], "sans en-tete : {}", msg_e2)
+	check_cond(!ok_e2 && strings.contains(msg_e2, "Ligne 1"), se2)
+
+	ok_e3, msg_e3 := game.level_parse(lv_b, "VITESSE-NIVEAU 1\npiste 100 abc 10 20\n", err_buf[:])
+	se3, _ := format.to_buffer(fmt_buf[:], "nombre invalide : {}", msg_e3)
+	check_cond(!ok_e3 && strings.contains(msg_e3, "Ligne 2"), se3)
+
+	ok_e4, msg_e4 := game.level_parse(lv_b, "VITESSE-NIVEAU 1\nnom x\n", err_buf[:])
+	se4, _ := format.to_buffer(fmt_buf[:], "aucune piece : {}", msg_e4)
+	check_cond(!ok_e4, se4)
+
+	ok_e5, msg_e5 := game.level_parse(lv_b, "VITESSE-NIVEAU 1\npiste 1e5 0 10 20\n", err_buf[:])
+	se5, _ := format.to_buffer(fmt_buf[:], "notation scientifique refusee : {}", msg_e5)
+	check_cond(!ok_e5, se5)
+
+	check_cond(game.level_hash(lv_b) == h0, "niveau modifie apres echec")
+	se_typ, _ := format.to_buffer(fmt_buf[:], "erreur typique : {}", msg_e5)
+	print_line(se_typ)
+
+	// Empty error buffer
+	ok_nil, _ := game.level_parse(lv_b, "VITESSE-NIVEAU 1\nreprise 40\n", nil)
+	check_cond(ok_nil, "err NULL")
+
+	// Newer version: warning
+	ok_v2, msg_v2 := game.level_parse(lv_b, "VITESSE-NIVEAU 2\nreprise 40\n", err_buf[:])
+	check_cond(ok_v2 && len(msg_v2) > 0, "version 2")
+
+	// CR-only line endings and no trailing newline
+	ok_cr, _ := game.level_parse(lv_b, "VITESSE-NIVEAU 1\rpiste 100 0 10 20\rboost 5 0", err_buf[:])
+	check_cond(ok_cr && lv_b.piece_count == 1 && lv_b.object_count == 1, "CR seuls")
+}
+
+append_bytes :: proc(dst: []u8, pos: ^int, src: string) {
+	if pos^ + len(src) > len(dst) do return
+	for i in 0 ..< len(src) {
+		dst[pos^ + i] = src[i]
+	}
+	pos^ += len(src)
+}
+
+test_limits :: proc() {
+	n := 0
+	append_bytes(big_buf, &n, "VITESSE-NIVEAU 1\n")
+	for _ in 0 ..< 300 {
+		append_bytes(big_buf, &n, "piste 600 10 20 20\nrocher 10 0 1\nboost 20 0\ntremplin 20\nreprise 40\n")
+	}
+
+	err_buf: [1024]u8
+	fmt_buf: [512]u8
+	msg_buf: [256]u8
+
+	ok1, err1 := game.level_parse(lv_a, string(big_buf[:n]), err_buf[:])
+	s1, _ := format.to_buffer(fmt_buf[:], "trop long : parse ({})", err1)
+	check_cond(ok1, s1)
+	s_info, _ := format.to_buffer(fmt_buf[:], "trop long : {} pieces, {} m, {} objets ; {}",
+		lv_a.piece_count, game.level_total_length(lv_a), lv_a.object_count, err1)
+	print_line(s_info)
+	check_cond(strings.contains(err1, "trop long"), "trop long : message")
+	check_cond(game.level_total_length(lv_a) <= game.LEVEL_MAX_LENGTH, "trop long : longueur")
+
+	ok_val, val_msg := game.level_validate(lv_a, msg_buf[:])
+	s2, _ := format.to_buffer(fmt_buf[:], "trop long : validation apres troncature ({})", val_msg)
+	check_cond(ok_val, s2)
+	game.level_build_track(lv_a)
+	s3, _ := format.to_buffer(fmt_buf[:], "trop long : T.n {}", game.track_state.sample_count)
+	check_cond(game.track_state.sample_count <= game.MAX_SAMPLES &&
+		game.track_state.sample_count == 1 + game.LEVEL_START_LENGTH + game.level_total_length(lv_a) + game.LEVEL_END_LENGTH, s3)
+	check_cond(game.track_state.finish_s == game.level_finish_s(lv_a), "trop long : finishS")
+	round_trip(lv_a, "trop long")
+
+	// Many jumps / respawns / objects
+	n = 0
+	append_bytes(big_buf, &n, "VITESSE-NIVEAU 1\npiste 600 0 20 20\n")
+	line_buf: [64]u8
+	for i in 0 ..< 600 {
+		line, _ := format.to_buffer(line_buf[:], "boost {} 0\n", i)
+		append_bytes(big_buf, &n, line)
+	}
+	for _ in 0 ..< 40 {
+		append_bytes(big_buf, &n, "tremplin 20\npiste 20 0 20 20\n")
+	}
+	for _ in 0 ..< 70 {
+		append_bytes(big_buf, &n, "reprise 40\n")
+	}
+
+	ok2, _ := game.level_parse(lv_a, string(big_buf[:n]), err_buf[:])
+	check_cond(ok2, "limites : parse")
+	s4, _ := format.to_buffer(fmt_buf[:], "limites : nob {}", lv_a.object_count)
+	check_cond(lv_a.object_count == game.LEVEL_MAX_OBJECTS, s4)
+
+	lips := 0
+	resp := 0
+	for i in 0 ..< lv_a.piece_count {
+		if lv_a.pieces[i].kind == .Jump do lips += 1
+		if lv_a.pieces[i].kind == .Respawn do resp += 1
+	}
+	s5, _ := format.to_buffer(fmt_buf[:], "limites : {} tremplins {} reprises", lips, resp)
+	check_cond(lips == game.LEVEL_MAX_LIPS && resp == game.LEVEL_MAX_RESPAWNS, s5)
+
+	ok_val2, val_msg2 := game.level_validate(lv_a, msg_buf[:])
+	s6, _ := format.to_buffer(fmt_buf[:], "limites : validation ({})", val_msg2)
+	check_cond(ok_val2, s6)
+	game.level_build_track(lv_a)
+	check_cond(game.track_state.object_count == game.LEVEL_MAX_OBJECTS &&
+		game.track_state.lip_count == game.LEVEL_MAX_LIPS &&
+		game.track_state.respawn_count == game.LEVEL_MAX_RESPAWNS, "limites : construction")
+
+	// Hand-built level beyond limits (editor): build stays safe, validation rejects.
+	lv_a^ = {}
+	game.level_set_name(lv_a, "Geant")
+	lv_a.start_slope = 10
+	lv_a.start_width = 20
+	for _ in 0 ..< game.LEVEL_MAX_PIECES {
+		game.level_add_piece(lv_a, .Rollers, 800, 14, 7, 70, 0)
+	}
+	ok_giant, giant_msg := game.level_validate(lv_a, msg_buf[:])
+	check_cond(!ok_giant, "geant : validation devrait echouer")
+	s_giant, _ := format.to_buffer(fmt_buf[:], "geant : {}", giant_msg)
+	print_line(s_giant)
+	game.level_build_track(lv_a)
+	s7, _ := format.to_buffer(fmt_buf[:], "geant : construction (n={})", game.track_state.sample_count)
+	check_cond(game.track_state.sample_count <= game.MAX_SAMPLES && game.track_state.finish_s == game.level_finish_s(lv_a), s7)
+}
+
+test_numbers :: proc() {
+	out_buf: [32]u8
+	fmt_buf: [256]u8
+	vals := [12]i64{0, 5, -5, 50, -50, 123, -123, 100, -100, 12345, 10, 1}
+	exp := [12]string{"0", "0.05", "-0.05", "0.5", "-0.5", "1.23", "-1.23", "1", "-1", "123.45", "0.1", "0.01"}
+	for i in 0 ..< len(vals) {
+		n := game.level_format_hundredths(out_buf[:], vals[i])
+		got := string(out_buf[:n])
+		s1, _ := format.to_buffer(fmt_buf[:], "LvFmtQ({}) = {}", vals[i], got)
+		check_cond(got == exp[i], s1)
+		q, ok := game.level_read_hundredths(got)
+		s2, _ := format.to_buffer(fmt_buf[:], "LvReadQ({})", got)
+		check_cond(ok && q == vals[i], s2)
+	}
+
+	q1, ok1 := game.level_read_hundredths("1.005")
+	check_cond(ok1 && q1 == 101, "arrondi 3e decimale")
+	q2, ok2 := game.level_read_hundredths("-.5")
+	check_cond(ok2 && q2 == -50, ".5")
+	q3, ok3 := game.level_read_hundredths("7.")
+	check_cond(ok3 && q3 == 700, "7.")
+
+	_, b1 := game.level_read_hundredths("-")
+	_, b2 := game.level_read_hundredths(".")
+	_, b3 := game.level_read_hundredths("1.2.3")
+	_, b4 := game.level_read_hundredths("12abc")
+	check_cond(!b1 && !b2 && !b3 && !b4, "invalides")
+
+	v: f32 = -40
+	for v < 50 {
+		a := game.level_quantize(v, 6, 40, 10)
+		b := game.level_quantize(a, 6, 40, 10)
+		s3, _ := format.to_buffer(fmt_buf[:], "LvQuant({}) {} {}", v, a, b)
+		check_cond(a == b && a >= 6 && a <= 40, s3)
+		v += 0.37
+	}
+}
+
+test_edit :: proc() {
+	fmt_buf: [256]u8
+	game.level_new(lv_a)
+	nob := lv_a.object_count
+	npc := lv_a.piece_count
+	s3 := game.level_piece_start(lv_a, 3)
+	p := game.level_default_piece(.Segment)
+	check_cond(game.level_insert_piece(lv_a, 1, &p), "insertion")
+	check_cond(lv_a.piece_count == npc + 1 && game.level_piece_start(lv_a, 4) == s3 + f32(game.level_piece_length(&p)), "insertion : decalage")
+	on1 := 0
+	for i in 0 ..< lv_a.object_count {
+		if lv_a.objects[i].piece == 1 do on1 += 1
+	}
+	check_cond(on1 == 0, "insertion : aucun objet sur la nouvelle piece")
+	k := game.level_add_object_at(lv_a, .Rock, game.level_piece_start(lv_a, 1) + 33.33, 4.44)
+	check_cond(k >= 0 && lv_a.objects[k].piece == 1 && lv_a.objects[k].ds == 33.3 && lv_a.objects[k].x == 4.4, "LvAddObjAt")
+	check_cond(abs(game.level_object_s(lv_a, k) - (game.level_piece_start(lv_a, 1) + 33.3)) < 1e-3, "LvObjS")
+	check_cond(game.level_add_object_at(lv_a, .Pad, 5, 0) == -1, "LvAddObjAt dans le depart")
+	game.level_delete_piece(lv_a, 1)
+	s1, _ := format.to_buffer(fmt_buf[:], "suppression {} {}", lv_a.piece_count, lv_a.object_count)
+	check_cond(lv_a.piece_count == npc && lv_a.object_count == nob, s1)
+
+	alloc := os.heap_allocator()
+	ref, ref_err := memory.new(game.Level, alloc)
+	assert(ref_err == .None)
+	defer memory.free(ref, alloc)
+	game.level_new(ref)
+	check_cond(game.level_hash(ref) == game.level_hash(lv_a), "insertion+suppression = identite")
+
+	game.level_delete_piece(lv_a, 0)
+	for i in 0 ..< lv_a.object_count {
+		check_cond(lv_a.objects[i].piece >= 0 && lv_a.objects[i].piece < lv_a.piece_count, "objet orphelin")
+	}
+
+	game.level_set_name(lv_a, "  \t\x01Abc\x7f  ")
+	s2, _ := format.to_buffer(fmt_buf[:], "LvSetName \"{}\"", game.level_name_string(lv_a))
+	check_cond(game.level_name_string(lv_a) == "Abc", s2)
+
+	game.level_set_name(lv_a, "\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9")
+	s4, _ := format.to_buffer(fmt_buf[:], "UTF-8 coupe proprement ({})", lv_a.name_length)
+	check_cond(lv_a.name_length == 46, s4)
+}
+
+test_files :: proc() {
+	fmt_buf: [1500]u8
+	dir := game.level_dir()
+	s0, _ := format.to_buffer(fmt_buf[:], "LvDir : {}", dir)
+	print_line(s0)
+	dir_info, dir_err := os.stat(dir)
+	check_cond(dir_err == .None && dir_info.is_dir, "LvDir cree")
+	xdg, has_xdg := os.lookup_env("XDG_DATA_HOME")
+	check_cond(has_xdg && strings.has_prefix(dir, xdg), "LvDir sous XDG_DATA_HOME")
+
+	track1_level(lv_a)
+	path_buf: [1200]u8
+	path, _ := format.to_buffer(path_buf[:], "{}/essai.vniv", dir)
+	check_cond(game.level_save(lv_a, path), "LvSave")
+	check_cond(game.level_save(lv_a, path), "LvSave (ecrasement)")
+
+	err_buf: [256]u8
+	ok_load, err_load := game.level_load(lv_b, path, err_buf[:])
+	s1, _ := format.to_buffer(fmt_buf[:], "LvLoad ({})", err_load)
+	check_cond(ok_load, s1)
+	check_cond(game.level_hash(lv_a) == game.level_hash(lv_b), "LvLoad : meme niveau")
+
+	ok_miss, err_miss := game.level_load(lv_b, "/nexiste/pas.vniv", err_buf[:])
+	check_cond(!ok_miss, "LvLoad absent")
+	s2, _ := format.to_buffer(fmt_buf[:], "fichier absent : {}", err_miss)
+	print_line(s2)
+}
+
+main :: proc() -> int {
+	push_context(allocator = os.heap_allocator()) {
+		return run_tests()
+	}
+}
+
+run_tests :: proc() -> int {
+	xdg, has_xdg := os.lookup_env("XDG_DATA_HOME")
+	if !has_xdg || !strings.contains(xdg, "tmp") {
+		print_line("Lancer avec XDG_DATA_HOME vers un dossier temporaire (make test le fait)")
+		return 2
+	}
+
+	game.ensure_core_initialized()
+	rl.SetTraceLogLevel(rl.LOG_WARNING)
+
+	alloc := os.heap_allocator()
+	ba, err_a := memory.make_slice(u8, game.LEVEL_TEXT_MAX, alloc)
+	bb, err_b := memory.make_slice(u8, game.LEVEL_TEXT_MAX, alloc)
+	big, err_big := memory.make_slice(u8, game.LEVEL_TEXT_MAX * 2, alloc)
+	la, err_la := memory.new(game.Level, alloc)
+	lb, err_lb := memory.new(game.Level, alloc)
+	assert(err_a == .None && err_b == .None && err_big == .None && err_la == .None && err_lb == .None)
+	buf_a = ba
+	buf_b = bb
+	big_buf = big
+	lv_a = la
+	lv_b = lb
+
+	test_numbers()
+	test_new()
+	test_twisted()
+	test_limits()
+	test_edit()
+	test_track1()
+	test_files()
+
+	out_buf: [128]u8
+	s, _ := format.to_buffer(out_buf[:], "{} verifications, {} echec(s)", checks, fails)
+	print_line(s)
+	return 1 if fails != 0 else 0
+}

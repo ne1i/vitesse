@@ -1,0 +1,201 @@
+#module game
+
+// Deterministic RNG, math helpers, fixed-point hundredths, UTF-8, and cstring helpers.
+
+#import "std:format"
+#import "std:math"
+#import "std:memory"
+#import "std:strings"
+#import "std:text/utf8"
+rl :: #import "../raylib"
+
+rng_state: u32 = 1
+
+frand :: proc "contextless" () -> f32 {
+	rng_state = rng_state * 1664525 + 1013904223
+	return f32(rng_state >> 8) / 16777216.0
+}
+
+frange :: proc "contextless" (low: f32, high: f32) -> f32 {
+	return low + (high - low) * frand()
+}
+
+clamp_f32 :: proc "contextless" (value: f32, low: f32, high: f32) -> f32 {
+	if value < low do return low
+	if value > high do return high
+	return value
+}
+
+lerp_f32 :: proc "contextless" (start: f32, end: f32, factor: f32) -> f32 {
+	return start + (end - start) * factor
+}
+
+fmin_f32 :: proc "contextless" (first: f32, second: f32) -> f32 {
+	if first < second do return first
+	return second
+}
+
+fmax_f32 :: proc "contextless" (first: f32, second: f32) -> f32 {
+	if first > second do return first
+	return second
+}
+
+fabs_f32 :: proc "contextless" (value: f32) -> f32 {
+	if value < 0.0 do return -value
+	return value
+}
+
+lround_f64 :: proc "contextless" (value: f64) -> i64 {
+	if value >= 0.0 do return i64(value + 0.5)
+	return -i64(-value + 0.5)
+}
+
+lround_f32 :: proc "contextless" (value: f32) -> i64 {
+	return lround_f64(f64(value))
+}
+
+round_f32 :: proc "contextless" (value: f32) -> f32 {
+	return f32(lround_f32(value))
+}
+
+fmod_f32 :: proc "contextless" (numerator: f32, denominator: f32) -> f32 {
+	if denominator == 0.0 do return 0.0
+	quotient := math.truncate(numerator / denominator)
+	return numerator - quotient * denominator
+}
+
+is_finite_f32 :: proc "contextless" (value: f32) -> bool {
+	return !math.is_nan(value) && !math.is_inf(value)
+}
+
+wrap_degrees :: proc "contextless" (degrees: f32) -> f32 {
+	wrapped := fmod_f32(degrees, 360.0)
+	if wrapped > 180.0 do wrapped -= 360.0
+	if wrapped < -180.0 do wrapped += 360.0
+	return wrapped
+}
+
+fnv1a_32 :: proc "contextless" (data: []u8) -> u32 {
+	hash_value: u32 = 2166136261
+	for item in data {
+		hash_value ~= u32(item)
+		hash_value *= 16777619
+	}
+	return hash_value
+}
+
+fnv1a_32_string :: proc "contextless" (text: string) -> u32 {
+	return fnv1a_32(transmute([]u8)text)
+}
+
+// Converts a Formula string to a NUL-terminated cstring allocated in the frame arena.
+to_cstring :: proc(text: string) -> cstring {
+	alloc := frame_allocator()
+	buffer, err := memory.allocate_bytes_non_zeroed(len(text) + 1, 1, alloc)
+	if err != .None do return ""
+	if len(text) > 0 {
+		_ = memory.bytes_copy(buffer[:len(text)], transmute([]u8)text)
+	}
+	buffer[len(text)] = 0
+	return cstring(&buffer[0])
+}
+
+// Converts a Formula string to a NUL-terminated cstring using a caller-provided allocator.
+to_cstring_alloc :: proc(text: string, allocator: Allocator) -> cstring {
+	buffer, err := memory.allocate_bytes_non_zeroed(len(text) + 1, 1, allocator)
+	if err != .None do return ""
+	if len(text) > 0 {
+		_ = memory.bytes_copy(buffer[:len(text)], transmute([]u8)text)
+	}
+	buffer[len(text)] = 0
+	return cstring(&buffer[0])
+}
+
+// Converts a NUL-terminated cstring to a non-owning Formula string view.
+from_cstring :: proc "contextless" (source: cstring) -> string {
+	if source == nil do return ""
+	raw := transmute([^]u8)source
+	length := 0
+	for raw[length] != 0 {
+		length += 1
+	}
+	return transmute(string)(raw[:length])
+}
+
+// Formats a template string into the frame arena and returns it as a Formula string.
+frame_format :: proc(template: string, args: ..any) -> string {
+	alloc := frame_allocator()
+	builder := strings.builder_make(64, alloc)
+	_, _ = format.write(&builder, template, ..args)
+	return strings.to_string(&builder)
+}
+
+// Formats a template string into the frame arena and returns it as a cstring.
+frame_cstring :: proc(template: string, args: ..any) -> cstring {
+	alloc := frame_allocator()
+	builder := strings.builder_make(64, alloc)
+	_, _ = format.write(&builder, template, ..args)
+	_ = strings.builder_write_byte(&builder, 0)
+	text := strings.to_string(&builder)
+	raw := transmute([]u8)text
+	if len(raw) == 0 do return ""
+	return cstring(&raw[0])
+}
+
+// Copies a string into a fixed byte buffer, returning the copied byte count.
+copy_into_buffer :: proc "contextless" (destination: []u8, source: string) -> int {
+	limit := len(source)
+	if limit > len(destination) do limit = len(destination)
+	if limit > 0 do _ = memory.bytes_copy(destination[:limit], (transmute([]u8)source)[:limit])
+	return limit
+}
+
+// Truncates a UTF-8 byte length so no multi-byte sequence is cut in half.
+trim_incomplete_utf8 :: proc "contextless" (bytes: []u8, count: int) -> int {
+	length := count
+	if length <= 0 do return 0
+	if (bytes[length - 1] & 0x80) == 0 do return length
+	cursor := length - 1
+	for cursor > 0 && (bytes[cursor] & 0xC0) == 0x80 {
+		cursor -= 1
+	}
+	lead := bytes[cursor]
+	needed := 1
+	if lead >= 0xF0 do needed = 4
+	else if lead >= 0xE0 do needed = 3
+	else if lead >= 0xC0 do needed = 2
+	if length - cursor < needed do return cursor
+	return length
+}
+
+// ASCII case-insensitive equality.
+ascii_equal_fold :: proc "contextless" (first: string, second: string) -> bool {
+	if len(first) != len(second) do return false
+	a := transmute([]u8)first
+	b := transmute([]u8)second
+	for index in 0 ..< len(a) {
+		x := a[index]
+		y := b[index]
+		if x >= 'A' && x <= 'Z' do x += 32
+		if y >= 'A' && y <= 'Z' do y += 32
+		if x != y do return false
+	}
+	return true
+}
+
+// Raylib text wrappers taking Formula strings directly.
+draw_text_f :: proc(text: string, x: i32, y: i32, size: i32, color: rl.Color) {
+	rl.DrawText(to_cstring(text), x, y, size, color)
+}
+
+measure_text_f :: proc(text: string, size: i32) -> i32 {
+	return rl.MeasureText(to_cstring(text), size)
+}
+
+// Encodes a Unicode codepoint to UTF-8 bytes into buffer[0..4].
+encode_utf8_codepoint :: proc "contextless" (codepoint: i32, out: ^[4]u8) -> int {
+	if codepoint <= 0 do return 0
+	width, ok := utf8.encode_rune_into(out[:], u32(codepoint))
+	if !ok do return 0
+	return width
+}

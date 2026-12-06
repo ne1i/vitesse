@@ -1,0 +1,212 @@
+#module game
+
+// Animated 3D tricks showcase screen (8 RenderTexture previews).
+
+#import "std:math"
+#import "std:strings"
+rl :: #import "../raylib"
+
+Demo_Event :: struct {
+	key: u8,
+	t0:  f32,
+	t1:  f32,
+}
+
+Trick_Demo :: struct {
+	name:        string,
+	keys:        string,
+	desc:        string,
+	air:         f32,
+	events:      [6]Demo_Event,
+	event_count: int,
+}
+
+TRICK_DEMO_COUNT :: 8
+DEMO_WIDTH       :: 280
+DEMO_HEIGHT      :: 150
+DEMO_GROUND      :: f32(0.45)
+
+TRICK_DEMOS :: [TRICK_DEMO_COUNT]Trick_Demo{
+	{name = "Mute", keys = "GAUCHE", desc = "Main avant sur la carre. Garde la flèche gauche appuyée.", air = 1.7,
+		events = {{'H', 0.15, 1.35}, {}, {}, {}, {}, {}}, event_count = 1},
+	{name = "Indy", keys = "BAS", desc = "Main arrière sur la carre. Garde la flèche bas appuyée.", air = 1.7,
+		events = {{'J', 0.15, 1.35}, {}, {}, {}, {}, {}}, event_count = 1},
+	{name = "Truck Driver", keys = "GAUCHE + BAS", desc = "Les deux mains en même temps.", air = 1.7,
+		events = {{'H', 0.15, 1.35}, {'J', 0.15, 1.35}, {}, {}, {}, {}}, event_count = 2},
+	{name = "360", keys = "HAUT HAUT", desc = "Chaque flèche haut = 180°. Avec Q : backside.", air = 1.6,
+		events = {{'K', 0.15, 0}, {'K', 0.21, 0}, {}, {}, {}, {}}, event_count = 2},
+	{name = "Backflip", keys = "DROITE", desc = "Un flip arrière, bien droit.", air = 1.6,
+		events = {{'L', 0.15, 0}, {}, {}, {}, {}, {}}, event_count = 1},
+	{name = "Rodeo 540", keys = "HAUT > DROITE", desc = "Rotation puis flip : désaxé.", air = 1.7,
+		events = {{'K', 0.15, 0}, {'L', 0.21, 0}, {}, {}, {}, {}}, event_count = 2},
+	{name = "Misty 540", keys = "DROITE > HAUT", desc = "Flip puis rotation.", air = 1.7,
+		events = {{'L', 0.15, 0}, {'K', 0.21, 0}, {}, {}, {}, {}}, event_count = 2},
+	{name = "Double Cork 1080", keys = "HAUT HAUT HAUT DROITE DROITE", desc = "Le gros morceau : il faut un grand saut.", air = 2.05,
+		events = {{'K', 0.15, 0}, {'K', 0.21, 0}, {'K', 0.27, 0}, {'L', 0.33, 0}, {'L', 0.39, 0}, {}}, event_count = 5},
+}
+
+demo_players:    [TRICK_DEMO_COUNT]Player
+demo_times:      [TRICK_DEMO_COUNT]f32
+demo_names:      [TRICK_DEMO_COUNT][160]u8
+demo_name_lens:  [TRICK_DEMO_COUNT]int
+demo_targets:    [TRICK_DEMO_COUNT]rl.RenderTexture2D
+demos_ready:     bool
+tricks_time:     f32
+
+update_demos :: proc(dt: f32) {
+	if !demos_ready {
+		for i in 0 ..< TRICK_DEMO_COUNT {
+			demo_targets[i] = rl.LoadRenderTexture(DEMO_WIDTH, DEMO_HEIGHT)
+			demo_times[i] = -0.15 * f32(i)
+		}
+		demos_ready = true
+	}
+	for i in 0 ..< TRICK_DEMO_COUNT {
+		d := TRICK_DEMOS[i]
+		p := &demo_players[i]
+		period := DEMO_GROUND + d.air + 0.75
+		t0 := demo_times[i]
+		demo_times[i] += dt
+		if demo_times[i] >= period {
+			demo_times[i] -= period
+			t0 = -1.0
+		}
+		t := demo_times[i]
+		input: Input
+		if t >= DEMO_GROUND && t < DEMO_GROUND + d.air {
+			at := t - DEMO_GROUND
+			pat := t0 - DEMO_GROUND
+			if !p.air {
+				p.air = true
+				p.air_time = 0.0
+				trick_reset_air(p)
+				p.squash_v -= 2.0
+			}
+			p.air_time = at
+			for k in 0 ..< d.event_count {
+				e := d.events[k]
+				if e.key == 'H' || e.key == 'J' {
+					on := at >= e.t0 && at < e.t1
+					if e.key == 'H' do input.grab_h = input.grab_h || on
+					else do input.grab_j = input.grab_j || on
+				} else if pat < e.t0 && at >= e.t0 {
+					if e.key == 'L' do input.l_pressed = true
+					else {
+						input.k_pressed = true
+						input.left = e.key == 'B'
+					}
+				}
+			}
+		} else if p.air {
+			nm := combo_name(p, demo_names[i][:])
+			demo_name_lens[i] = len(nm)
+			p.air = false
+			trick_reset_air(p)
+			p.squash_v += 2.6
+		}
+		if p.air {
+			nm := combo_name(p, demo_names[i][:])
+			demo_name_lens[i] = len(nm)
+		} else if t < DEMO_GROUND {
+			demo_name_lens[i] = 0
+		}
+		update_tricks(p, input, dt)
+		animate_player(p, dt)
+	}
+}
+
+render_demos :: proc() {
+	if !demos_ready || !rider_loaded do return
+	for i in 0 ..< TRICK_DEMO_COUNT {
+		d := TRICK_DEMOS[i]
+		p := &demo_players[i]
+		at := clamp_f32(demo_times[i] - DEMO_GROUND, 0.0, d.air) / d.air if p.air else f32(0.0)
+		y := 2.4 * 4.0 * at * (1.0 - at)
+		ang := tricks_time * 0.35 + f32(i) * 0.7
+		c := rl.Camera3D{
+			position   = v3(3.3 * math.cos(ang), 1.5 + y * 0.6, 3.3 * math.sin(ang)),
+			target     = v3(0.0, 0.85 + y * 0.85, 0.0),
+			up         = v3(0.0, 1.0, 0.0),
+			fovy       = 42.0,
+			projection = rl.CAMERA_PERSPECTIVE,
+		}
+		rl.SetShaderValue(rider_shader, loc_rider_view, &c.position, rl.SHADER_UNIFORM_VEC3)
+		rl.BeginTextureMode(demo_targets[i])
+		rl.ClearBackground(rl.Color{120, 165, 225, 255})
+		rl.DrawRectangleGradientV(0, 0, DEMO_WIDTH, DEMO_HEIGHT, rl.Color{70, 125, 205, 255}, rl.Color{200, 222, 245, 255})
+		rl.BeginMode3D(c)
+		rl.DrawCylinder(v3(0, -0.05, 0), 6.0, 6.0, 0.05, 32, rl.Color{238, 244, 252, 255})
+		sh := clamp_f32(0.9 - y * 0.15, 0.35, 0.9)
+		rl.DrawCylinder(v3(0, 0.005, 0), sh, sh, 0.01, 20, rl.Color{150, 165, 195, 255})
+		draw_rider(v3(0, y, 0), 0.0, 0.0, 0.0, player_pose(p), rl.WHITE)
+		rl.EndMode3D()
+		rl.EndTextureMode()
+	}
+}
+
+draw_text_wrap :: proc(text: string, x: i32, y: i32, size: i32, max_w: i32, color: rl.Color) {
+	line_buf: [256]u8
+	line_len := 0
+	ly := y
+	rest := text
+	for len(rest) > 0 {
+		for len(rest) > 0 && rest[0] == ' ' do rest = rest[1:]
+		if len(rest) == 0 do break
+		word, after, found := strings.cut_byte(rest, ' ')
+		if found do rest = after
+		else { word = rest; rest = "" }
+
+		test_buf: [256]u8
+		tl := 0
+		if line_len > 0 {
+			tl += copy_into_buffer(test_buf[tl:], transmute(string)(line_buf[:line_len]))
+			tl += copy_into_buffer(test_buf[tl:], " ")
+		}
+		tl += copy_into_buffer(test_buf[tl:], word)
+		test_str := transmute(string)(test_buf[:tl])
+		if line_len > 0 && measure_text_f(test_str, size) > max_w {
+			draw_text_f(transmute(string)(line_buf[:line_len]), x, ly, size, color)
+			ly += size + 4
+			line_len = copy_into_buffer(line_buf[:], word)
+		} else {
+			line_len = copy_into_buffer(line_buf[:], test_str)
+		}
+	}
+	if line_len > 0 {
+		draw_text_f(transmute(string)(line_buf[:line_len]), x, ly, size, color)
+	}
+}
+
+draw_tricks_screen :: proc() {
+	w := rl.GetScreenWidth()
+	hh := rl.GetScreenHeight()
+	rl.DrawRectangle(0, 0, w, hh, rl.Color{8, 16, 34, 200})
+	draw_text_center_shadow("TRICKS", w / 2, 16, 60, rl.WHITE)
+	draw_text_center_shadow("En l'air seulement. Enchaîne-les : un gros combo donne de la vitesse à l'atterrissage.", w / 2, 84, 20, rl.Color{215, 228, 255, 255})
+	cw: i32 = DEMO_WIDTH
+	ch: i32 = DEMO_HEIGHT + 92
+	gap: i32 = 18
+	x0 := w / 2 - (4 * cw + 3 * gap) / 2
+	y0: i32 = 120
+	for i in 0 ..< TRICK_DEMO_COUNT {
+		x := x0 + i32(i % 4) * (cw + gap)
+		y := y0 + i32(i / 4) * (ch + gap)
+		rl.DrawRectangleRounded(rl.Rectangle{f32(x - 6), f32(y - 6), f32(cw + 12), f32(ch + 12)}, 0.06, 6, rl.Color{10, 14, 26, 200})
+		if demos_ready {
+			rl.DrawTextureRec(demo_targets[i].texture, rl.Rectangle{0, 0, f32(DEMO_WIDTH), f32(-DEMO_HEIGHT)}, rl.Vector2{f32(x), f32(y)}, rl.WHITE)
+		}
+		if demo_name_lens[i] > 0 {
+			nm := transmute(string)(demo_names[i][:demo_name_lens[i]])
+			bw := measure_text_f(nm, 16) + 14
+			rl.DrawRectangleRounded(rl.Rectangle{f32(x + 6), f32(y + 6), f32(bw), 24.0}, 0.4, 6, rl.Color{0, 0, 0, 150})
+			draw_text_f(nm, x + 13, y + 10, 16, rl.Color{255, 160, 255, 255})
+		}
+		draw_text_f(TRICK_DEMOS[i].name, x + 2, y + DEMO_HEIGHT + 8, 24, rl.WHITE)
+		_ = draw_key_sequence(TRICK_DEMOS[i].keys, x + 2, y + DEMO_HEIGHT + 38, 28, true)
+		draw_text_wrap(TRICK_DEMOS[i].desc, x + 2, y + DEMO_HEIGHT + 68, 10, cw - 4, rl.Color{190, 205, 230, 255})
+	}
+	draw_text_center_shadow("À l'atterrissage : aligne la planche avec la pente (Z / S en l'air). Atterrir en pleine rotation = chute.", w / 2, hh - 80, 18, rl.Color{255, 210, 110, 255})
+	kx := w / 2 - 120
+	kx += draw_key("Échap", kx, hh - 46, 32) + 12
+	draw_text_f("retour au menu", kx, hh - 40, 22, rl.WHITE)
+}

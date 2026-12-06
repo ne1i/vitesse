@@ -1,0 +1,688 @@
+#module game
+
+// Game state transitions, camera, effects update, HUD, keycap drawing, sky, and main menu.
+
+#import "std:format"
+#import "std:math"
+#import "std:strings"
+rl :: #import "../raylib"
+
+screen_state: Screen_State = .Menu
+current_track: int = 0
+loaded_track: int = -1
+run_time: f32
+countdown_timer: f32
+finish_time: f32
+menu_s: f32
+menu_time: f32
+checkpoint_index: int
+is_new_record: bool
+split_delta: f32
+split_show_timer: f32
+previous_best: f32 = -1.0
+game_camera: rl.Camera3D
+camera_offset_y: f32 = 2.0
+camera_fov_smooth: f32 = 60.0
+ghost_time: f32
+current_track_hash: u32
+menu_track: int = 0
+loaded_level_hash: u32
+editor_testing: bool
+
+current_track_name :: proc "contextless" () -> string {
+	if current_track == CUSTOM_TRACK do return level_name_string(current_level)
+	return track_state.name
+}
+
+mix_hash :: proc "contextless" (h: ^u32, value: u32) {
+	h^ ~= value
+	h^ *= 16777619
+}
+
+load_track :: proc(track_index: int) {
+	ensure_core_initialized()
+	if track_state.loaded {
+		track_state.model.materials[0].shader = rl.Shader{rl.rlGetShaderIdDefault(), rl.rlGetShaderLocsDefault()}
+		rl.UnloadModel(track_state.model)
+		track_state.loaded = false
+	}
+	if track_index == TRAINING_TRACK {
+		track_training()
+		ghost_best.has_data = false
+		ghost_best.frame_count = 0
+	} else if track_index == CUSTOM_TRACK {
+		level_build_track(current_level)
+		loaded_level_hash = level_hash(current_level)
+		if editor_testing {
+			ghost_best.has_data = false
+			ghost_best.frame_count = 0
+		} else {
+			load_save(CUSTOM_TRACK)
+		}
+	} else {
+		build_official_track(track_index)
+		load_save(track_index)
+	}
+	loaded_track = track_index
+
+	h: u32 = 2166136261
+	mix_hash(&h, u32(track_state.sample_count))
+	mix_hash(&h, u32(i32(track_state.finish_s)))
+	mix_hash(&h, u32(track_state.object_count))
+	mix_hash(&h, u32(track_state.lip_count))
+	if track_state.theme != .Snow || track_state.respawn_count > 0 {
+		mix_hash(&h, u32(track_state.theme))
+		mix_hash(&h, u32(track_state.respawn_count))
+	}
+	for k in 0 ..< track_state.sample_count {
+		if track_state.samples[k].kind != .Ground {
+			mix_hash(&h, u32(k * 4 + int(track_state.samples[k].kind)))
+		}
+	}
+	for k := 0; k < track_state.sample_count; k += 100 {
+		mix_hash(&h, u32(i32(lround_f32(track_state.samples[k].h))))
+		mix_hash(&h, u32(i32(lround_f32(track_state.samples[k].w))))
+	}
+	for k in 0 ..< track_state.object_count {
+		mix_hash(&h, u32(track_state.objects[k].kind))
+		mix_hash(&h, u32(i32(lround_f32(track_state.objects[k].s))))
+		mix_hash(&h, u32(i32(lround_f32(track_state.objects[k].x))))
+	}
+	current_track_hash = h
+
+	theme := current_theme()
+	fc := rl.Vector3{f32(theme.fog.r) / 255.0, f32(theme.fog.g) / 255.0, f32(theme.fog.b) / 255.0}
+	fd := theme.fog_density
+	if rl.IsWindowReady() {
+		rl.SetShaderValue(fog_shader, loc_fog_color, &fc, rl.SHADER_UNIFORM_VEC3)
+		rl.SetShaderValue(fog_shader, loc_fog_density, &fd, rl.SHADER_UNIFORM_FLOAT)
+		set_rider_fog(fc, fd)
+	}
+}
+
+reset_snow :: proc "contextless" () {
+	for i in 0 ..< SNOW_COUNT {
+		s := player_state.s + frange(-10.0, 220.0)
+		hw := half_width(s) + 15.0
+		snow_particles[i] = track_position_ground(s, frange(-hw, hw), frange(0.3, 15.0))
+	}
+}
+
+reset_run :: proc(with_countdown: bool) {
+	finalize_replay()
+	if current_track == CUSTOM_TRACK {
+		if loaded_track != current_track || level_hash(current_level) != loaded_level_hash {
+			load_track(current_track)
+		} else if editor_testing {
+			ghost_best.has_data = false
+			ghost_best.frame_count = 0
+		} else {
+			load_save(CUSTOM_TRACK)
+		}
+	} else if loaded_track != current_track {
+		load_track(current_track)
+	}
+
+	for i in 0 ..< track_state.object_count {
+		track_state.objects[i].used = false
+		track_state.objects[i].passed = false
+	}
+	for i in 0 ..< track_state.tree_count {
+		track_state.trees[i].hit = false
+	}
+	player_state = Player{}
+	player_state.s = track_state.start_s
+	player_state.prev_s = track_state.start_s
+	player_state.v = 18.0
+	player_state.meter = 0.25
+	player_state.y = track_height(player_state.s)
+	sm := sample_at(player_state.s)
+	player_state.vy = -math.sin(sm.theta) * player_state.v
+	player_state.pitch = -sm.theta
+	run_time = 0.0
+	ghost_time = 0.0
+	countdown_timer = 1.5
+	checkpoint_index = 0
+	ghost_rec_count = 0
+	is_new_record = false
+	split_show_timer = 0.0
+	for i in 0 ..< MAX_PARTICLES do particles[i].life = 0.0
+	for i in 0 ..< MAX_POPUPS do popups[i].life = 0.0
+	screen_shake = 0.0
+	screen_flash = 0.0
+	reset_snow()
+	camera_offset_y = 2.0
+	player_state.last_safe_s = player_state.s
+	fall_count = 0
+	camera_snap_requested = true
+	if with_countdown {
+		screen_state = .Count
+	} else {
+		screen_state = .Run
+		countdown_timer = 0.0
+	}
+	start_recording()
+}
+
+read_input :: proc() -> Input {
+	return Input{
+		left       = rl.IsKeyDown(rl.KEY_A) || rl.IsKeyDown(rl.KEY_Q),
+		right      = rl.IsKeyDown(rl.KEY_D),
+		up         = rl.IsKeyDown(rl.KEY_W) || rl.IsKeyDown(rl.KEY_Z),
+		down       = rl.IsKeyDown(rl.KEY_S),
+		up_pressed = rl.IsKeyPressed(rl.KEY_SPACE),
+		boost      = rl.IsKeyDown(rl.KEY_LEFT_SHIFT) || rl.IsKeyDown(rl.KEY_RIGHT_SHIFT),
+		drift      = rl.IsKeyDown(rl.KEY_LEFT_CONTROL) || rl.IsKeyDown(rl.KEY_RIGHT_CONTROL),
+		grab_h     = rl.IsKeyDown(rl.KEY_LEFT),
+		grab_j     = rl.IsKeyDown(rl.KEY_DOWN),
+		k_pressed  = rl.IsKeyPressed(rl.KEY_UP),
+		l_pressed  = rl.IsKeyPressed(rl.KEY_RIGHT),
+	}
+}
+
+format_time :: proc(seconds: f32) -> string {
+	if seconds < 0.0 do return "--:--.---"
+	mins := int(seconds / 60.0)
+	rem := seconds - f32(mins) * 60.0
+	return frame_format("{:02}:{:06.3}", mins, rem)
+}
+
+draw_text_center :: proc(text: string, cx: i32, y: i32, size: i32, color: rl.Color) {
+	draw_text_f(text, cx - measure_text_f(text, size) / 2, y, size, color)
+}
+
+draw_text_shadow :: proc(text: string, x: i32, y: i32, size: i32, color: rl.Color) {
+	draw_text_f(text, x + 2, y + 2, size, rl.Color{0, 0, 0, 120})
+	draw_text_f(text, x, y, size, color)
+}
+
+draw_text_center_shadow :: proc(text: string, cx: i32, y: i32, size: i32, color: rl.Color) {
+	draw_text_shadow(text, cx - measure_text_f(text, size) / 2, y, size, color)
+}
+
+predict_landing :: proc "contextless" (p: ^Player) -> (theta_land: f32, ok: bool) {
+	s := p.s
+	x := p.x
+	y := p.y
+	vh := p.vh
+	vy := p.vy
+	a := p.a
+	dt := f32(1.0 / 60.0)
+	for _ in 0 ..< 900 {
+		sm := sample_at(s)
+		vy -= GRAVITY * dt
+		denom := fmax_f32(0.3, 1.0 - sm.k * x)
+		ds := vh * math.cos(a) / denom * dt
+		s += ds
+		x += vh * math.sin(a) * dt
+		a -= sm.k * ds
+		y += vy * dt
+		if y <= ground_height(s, x) {
+			return sample_at(s).theta, true
+		}
+	}
+	return 0.0, false
+}
+
+update_camera :: proc "contextless" (dt: f32, snap_in: bool) {
+	snap := snap_in
+	sm := sample_at(player_state.s)
+	spd := player_speed(&player_state)
+	psi_c := sm.psi - player_state.a * 0.5
+	dir := track_direction(psi_c)
+	cam_dist := 6.5 + spd * 0.02
+	cam_h := 4.0 + spd * 0.015
+	pp := player_position(&player_state)
+	want := rl.vector3_add(rl.vector3_subtract(pp, rl.vector3_scale(dir, cam_dist)), v3(0, cam_h, 0))
+	if camera_snap_requested {
+		snap = true
+		camera_snap_requested = false
+	}
+	href := track_height(player_state.s - cam_dist)
+	off := want.y - href
+	if snap do camera_offset_y = off
+	else do camera_offset_y += (off - camera_offset_y) * fmin_f32(1.0, dt * 10.0)
+	want.y = href + camera_offset_y
+	gh := ground_height(player_state.s - cam_dist, player_state.x)
+	if has_ground(gh) && want.y < gh + 0.8 do want.y = gh + 0.8
+	look := 32.0 + spd * 0.12
+	target := rl.vector3_add(pp, rl.vector3_scale(dir, look))
+	gp := ground_height(player_state.s, player_state.x)
+	if !has_ground(gp) do gp = track_height(player_state.s)
+	target.y = player_state.y + 0.5 + (track_height(player_state.s + look) - gp) * 0.85
+
+	shk := screen_shake * 0.12 + ((spd - 50.0) * 0.0012 if spd > 50.0 else f32(0.0)) + (f32(0.05) if player_state.boosting else f32(0.0))
+	want.x += frange(-1.0, 1.0) * shk
+	want.y += frange(-1.0, 1.0) * shk
+	want.z += frange(-1.0, 1.0) * shk
+	game_camera.position = want
+	game_camera.target = target
+	game_camera.up = v3(0, 1, 0)
+	fov_t := 58.0 + clamp_f32((spd - 20.0) * 0.4, 0.0, 42.0) + (f32(8.0) if player_state.boosting else f32(0.0))
+	if snap do camera_fov_smooth = fov_t
+	else do camera_fov_smooth += (fov_t - camera_fov_smooth) * fmin_f32(1.0, dt * 4.0)
+	game_camera.fovy = camera_fov_smooth
+	game_camera.projection = rl.CAMERA_PERSPECTIVE
+}
+
+update_effects :: proc "contextless" (dt: f32, running: bool) {
+	theme := current_theme()
+	screen_shake = fmax_f32(0.0, screen_shake - dt * 4.0)
+	screen_flash = fmax_f32(0.0, screen_flash - dt * 1.5)
+	for i in 0 ..< MAX_POPUPS do popups[i].life -= dt
+	split_show_timer -= dt
+	for i in 0 ..< MAX_PARTICLES {
+		q := &particles[i]
+		if q.life <= 0.0 do continue
+		q.life -= dt
+		q.vel.y -= 12.0 * dt
+		q.pos = rl.vector3_add(q.pos, rl.vector3_scale(q.vel, dt))
+	}
+
+	fwd := rl.vector3_normalize(rl.vector3_subtract(game_camera.target, game_camera.position))
+	for i in 0 ..< SNOW_COUNT {
+		snow_particles[i].y += theme.part_fall * dt
+		d := rl.vector3_subtract(snow_particles[i], game_camera.position)
+		if rl.vector3_dot(d, fwd) < -2.0 || rl.vector3_length(d) > 260.0 {
+			s := player_state.s + frange(30.0, 230.0)
+			hw := half_width(s) + 15.0
+			snow_particles[i] = track_position_ground(s, frange(-hw, hw), frange(0.3, 15.0))
+		}
+	}
+	if !running do return
+
+	spd := player_speed(&player_state)
+	if !player_in_real_air(&player_state) {
+		rate := fabs_f32(player_state.steer) * spd * 1.2 + (spd * 2.5 if player_state.drift else f32(0.0)) + (spd * 4.0 if player_state.off_track else f32(0.0))
+		spray_accumulator += rate * dt
+		sm := sample_at(player_state.s)
+		vel := player_velocity(&player_state)
+		r := track_right(sm.psi - player_state.a)
+		pos := player_position(&player_state)
+		for spray_accumulator > 1.0 {
+			spray_accumulator -= 1.0
+			side := frange(-1.0, 1.0) if player_state.off_track else (f32(-1.0) if player_state.steer > 0.0 else f32(1.0))
+			v := rl.vector3_add(rl.vector3_scale(vel, 0.75), rl.vector3_scale(r, side * frange(4.0, 12.0)))
+			v.y += frange(2.0, 6.0)
+			spawn_particle(rl.vector3_add(pos, v3(frange(-0.3, 0.3), 0.1, frange(-0.3, 0.3))), v, frange(0.25, 0.55), frange(0.06, 0.16), theme.spray)
+		}
+	}
+	if player_state.boosting {
+		sm := sample_at(player_state.s)
+		vel := player_velocity(&player_state)
+		d := track_direction(sm.psi - player_state.a)
+		pos := rl.vector3_add(player_position(&player_state), v3(0, 0.6, 0))
+		for _ in 0 ..< 3 {
+			spawn_particle(
+				rl.vector3_subtract(pos, rl.vector3_scale(d, 0.6)),
+				rl.vector3_add(rl.vector3_scale(vel, 0.93), v3(frange(-2.0, 2.0), frange(-1.0, 2.0), frange(-2.0, 2.0))),
+				frange(0.12, 0.25),
+				frange(0.08, 0.18),
+				rl.Color{0, u8(frange(180.0, 255.0)), 255, 255},
+			)
+		}
+	}
+}
+
+draw_speed_fx :: proc(dt: f32, spd: f32, boosting: bool) {
+	w := rl.GetScreenWidth()
+	hh := rl.GetScreenHeight()
+	center := rl.Vector2{f32(w) * 0.5, f32(hh) * 0.42}
+	radius := math.sqrt(f32(w * w + hh * hh)) * 0.5
+	inten := clamp_f32((spd - 40.0) / 70.0, 0.0, 1.0) + (f32(0.4) if boosting else f32(0.0))
+	for i in 0 ..< SPEED_LINE_COUNT {
+		l := &speed_lines[i]
+		l.radius += dt * (0.3 + spd * 0.035) * l.radius
+		if l.radius > 1.4 || l.radius <= 0.0 {
+			l.radius = frange(0.15, 0.5)
+			l.angle = frange(0.0, f32(2.0 * math.PI))
+			l.length = frange(0.05, 0.25)
+			l.width = frange(1.0, 3.5)
+		}
+		if inten <= 0.01 do continue
+		dir := rl.Vector2{math.cos(l.angle), math.sin(l.angle)}
+		r0 := l.radius * radius
+		r1 := (l.radius + l.length * (spd / 80.0)) * radius
+		col := rl.Color{150, 230, 255, 255} if boosting else rl.WHITE
+		col.a = u8(clamp_f32(inten * 160.0 * clamp_f32(l.radius * 1.5, 0.0, 1.0), 0.0, 255.0))
+		rl.DrawLineEx(rl.Vector2{center.x + dir.x * r0, center.y + dir.y * r0},
+			rl.Vector2{center.x + dir.x * r1, center.y + dir.y * r1}, l.width, col)
+	}
+	v := clamp_f32((spd - 50.0) / 80.0, 0.0, 0.7)
+	vc := rl.Color{0, 120, 255, 0} if boosting else rl.Color{10, 20, 40, 0}
+	va := u8(v * 200.0 + (f32(60.0) if boosting else f32(0.0)))
+	vs := vc
+	vs.a = va
+	e := w / 6
+	rl.DrawRectangleGradientH(0, 0, e, hh, vs, vc)
+	rl.DrawRectangleGradientH(w - e, 0, e, hh, vc, vs)
+	rl.DrawRectangleGradientV(0, 0, w, hh / 6, vs, vc)
+	rl.DrawRectangleGradientV(0, hh - hh / 6, w, hh / 6, vc, vs)
+	if screen_flash > 0.0 {
+		f := screen_flash_color
+		f.a = u8(screen_flash * 255.0 * 0.5)
+		rl.DrawRectangle(0, 0, w, hh, f)
+	}
+}
+
+draw_popups :: proc() {
+	w := rl.GetScreenWidth()
+	hh := rl.GetScreenHeight()
+	for i in 0 ..< MAX_POPUPS {
+		q := &popups[i]
+		if q.life <= 0.0 do continue
+		a := clamp_f32(q.life / 0.3, 0.0, 1.0)
+		k := 1.0 - q.life / q.max_life
+		size := i32(46 - i * 6) + (i32((0.1 - k) * 200.0) if k < 0.1 else i32(0))
+		txt := popup_text(q)
+		for size > 14 && measure_text_f(txt, size) > w - 40 do size -= 2
+		c := q.color
+		c.a = u8(255.0 * a)
+		draw_text_center_shadow(txt, w / 2, i32(f32(hh) * 0.22 + f32(i * 46) - k * 20.0), size, c)
+	}
+}
+
+draw_key :: proc(label: string, x: i32, y: i32, h: i32) -> i32 {
+	fs := h * 52 / 100
+	w := measure_text_f(label, fs) + h * 6 / 10
+	if w < h do w = h
+	rl.DrawRectangleRounded(rl.Rectangle{f32(x), f32(y) + 3.0, f32(w), f32(h)}, 0.25, 6, rl.Color{120, 130, 150, 255})
+	rl.DrawRectangleRounded(rl.Rectangle{f32(x), f32(y), f32(w), f32(h)}, 0.25, 6, rl.Color{244, 246, 250, 255})
+	draw_text_f(label, x + (w - measure_text_f(label, fs)) / 2, y + (h - fs) / 2 - 1, fs, rl.Color{28, 32, 44, 255})
+	return w
+}
+
+draw_key_token :: proc(tok: string, x: i32, y: i32, h: i32, draw: bool) -> i32 {
+	ar := 0
+	if tok == "HAUT" do ar = 1
+	else if tok == "BAS" do ar = 2
+	else if tok == "GAUCHE" do ar = 3
+	else if tok == "DROITE" do ar = 4
+	if ar == 0 {
+		if draw do return draw_key(tok, x, y, h)
+		w := measure_text_f(tok, h * 52 / 100) + h * 6 / 10
+		return w if w > h else h
+	}
+	if draw {
+		_ = draw_key(" ", x, y, h)
+		c := rl.Vector2{f32(x) + f32(h) * 0.5, f32(y) + f32(h) * 0.5 - 1.0}
+		r := f32(h) * 0.2
+		a, b, d: rl.Vector2
+		if ar == 1 {
+			a = rl.Vector2{c.x, c.y - r}; b = rl.Vector2{c.x - r, c.y + r * 0.7}; d = rl.Vector2{c.x + r, c.y + r * 0.7}
+		} else if ar == 2 {
+			a = rl.Vector2{c.x, c.y + r}; b = rl.Vector2{c.x + r, c.y - r * 0.7}; d = rl.Vector2{c.x - r, c.y - r * 0.7}
+		} else if ar == 3 {
+			a = rl.Vector2{c.x - r, c.y}; b = rl.Vector2{c.x + r * 0.7, c.y + r}; d = rl.Vector2{c.x + r * 0.7, c.y - r}
+		} else {
+			a = rl.Vector2{c.x + r, c.y}; b = rl.Vector2{c.x - r * 0.7, c.y - r}; d = rl.Vector2{c.x - r * 0.7, c.y + r}
+		}
+		k := rl.Color{28, 32, 44, 255}
+		rl.DrawTriangle(a, b, d, k)
+		rl.DrawTriangle(a, d, b, k)
+	}
+	return h
+}
+
+draw_key_sequence :: proc(seq: string, x: i32, y: i32, h: i32, draw: bool) -> i32 {
+	cx := x
+	rest := seq
+	for len(rest) > 0 {
+		for len(rest) > 0 && rest[0] == ' ' do rest = rest[1:]
+		if len(rest) == 0 do break
+		tok, after, found := strings.cut_byte(rest, ' ')
+		if found do rest = after
+		else { tok = rest; rest = "" }
+		if tok == "+" || tok == ">" {
+			sep := "puis" if tok == ">" else "+"
+			fs := h * 45 / 100
+			if draw do draw_text_f(sep, cx + 4, y + (h - fs) / 2, fs, rl.Color{220, 230, 250, 255})
+			cx += measure_text_f(sep, fs) + 10
+		} else {
+			cx += draw_key_token(tok, cx, y, h, draw) + 6
+		}
+	}
+	return cx - x
+}
+
+draw_hud :: proc() {
+	w := rl.GetScreenWidth()
+	hh := rl.GetScreenHeight()
+	spd := player_speed(&player_state)
+
+	st := frame_format("{}", int(spd * 3.6))
+	sc := rl.Color{0, 230, 255, 255} if player_state.boosting else (rl.Color{255, 220, 60, 255} if spd * 3.6 > 250.0 else rl.WHITE)
+	sw := measure_text_f(st, 80)
+	draw_text_shadow(st, 28, hh - 140, 80, sc)
+	draw_text_shadow("km/h", 28 + sw + 10, hh - 100, 30, rl.WHITE)
+
+	bw: i32 = 340
+	bx: i32 = 28
+	by := hh - 50
+	rl.DrawRectangle(bx - 3, by - 3, bw + 6, 24, rl.Color{0, 0, 0, 140})
+	mc := rl.Color{0, 190, 255, 255}
+	if player_state.meter >= 0.999 {
+		mc = rl.Color{0, 255, 255, 255} if (int(rl.GetTime() * 8.0) % 2) != 0 else rl.WHITE
+	}
+	rl.DrawRectangle(bx, by, i32(f32(bw) * player_state.meter), 18, mc)
+	for i in i32(1) ..< 4 do rl.DrawRectangle(bx + bw * i / 4 - 1, by, 2, 18, rl.Color{0, 0, 0, 120})
+	draw_text_shadow("BOOST [MAJ]", bx, by - 22, 18, rl.WHITE)
+
+	if player_state.drift {
+		charging := !player_state.boosting && player_state.drift_time > 0.35
+		label := "DRIFT - CHARGE" if charging else "DRIFT"
+		draw_text_shadow(label, bx + bw - measure_text_f(label, 18), by - 22, 18, rl.Color{255, 200, 60, 255} if charging else rl.Color{200, 180, 140, 255})
+	} else if player_state.tuck {
+		draw_text_shadow("AERO + COLLE", bx + bw - measure_text_f("AERO + COLLE", 18), by - 22, 18, rl.Color{150, 255, 150, 255})
+	}
+
+	if current_track == TRAINING_TRACK {
+		x: i32 = 18
+		y: i32 = 16
+		lh: i32 = 24
+		rl.DrawRectangle(x - 8, y - 6, 470, 12 * lh + 14, rl.Color{0, 0, 0, 130})
+		draw_text_shadow("ENTRAINEMENT", x, y, 30, rl.Color{255, 220, 60, 255}); y += 38
+		draw_text_shadow(frame_format("Ralenti [T] : {}", "ON" if slowmo_enabled else "OFF"), x, y, 20, rl.Color{120, 255, 160, 255} if slowmo_enabled else rl.WHITE); y += lh
+		last_nm := transmute(string)(last_combo_name[:last_combo_name_len]) if last_combo_name_len > 0 else "-"
+		best_nm := transmute(string)(best_combo_name[:best_combo_name_len]) if best_combo_name_len > 0 else "-"
+		draw_text_shadow(frame_format("Dernier : {} ({})", last_nm, int(last_combo_score)), x, y, 18, rl.WHITE); y += lh
+		draw_text_shadow(frame_format("Meilleur : {} ({})", best_nm, int(best_combo_score)), x, y, 18, rl.Color{255, 150, 255, 255}); y += lh
+		draw_text_shadow(frame_format("Reussis : {}    Chutes : {}", tricks_landed, tricks_crashed), x, y, 18, rl.WHITE); y += lh
+		if last_land_error >= 0.0 {
+			draw_text_shadow(frame_format("Dernier atterrissage : {:.0} deg", last_land_error), x, y, 18, landing_color(last_land_error))
+		}
+		y += lh + 8
+		help := [4][6]string{
+			{"GAUCHE", "Mute", "BAS", "Indy", "GAUCHE + BAS", "Truck Driver"},
+			{"HAUT", "spin 180", "Q + HAUT", "backside", "DROITE", "flip"},
+			{"HAUT DROITE", "Rodeo", "DROITE HAUT", "Misty", "HAUT HAUT", "360"},
+			{"HAUT HAUT DROITE DROITE", "Cork 900", "HAUT HAUT HAUT DROITE DROITE", "1080", "", ""},
+		}
+		for r in 0 ..< 4 {
+			hx := x
+			for k := 0; k < 6 && len(help[r][k]) > 0; k += 2 {
+				hx += draw_key_sequence(help[r][k], hx, y - 1, 20, true) + 2
+				draw_text_shadow(help[r][k + 1], hx, y, 18, rl.Color{200, 220, 255, 255})
+				hx += measure_text_f(help[r][k + 1], 18) + 16
+			}
+			y += lh
+		}
+		draw_text_shadow("Z/S en l'air : aligner avec la pente", x, y, 18, rl.Color{200, 220, 255, 255})
+	} else {
+		t := finish_time if screen_state == .Finish else run_time
+		draw_text_shadow(format_time(t), 20, 16, 44, rl.WHITE)
+		if editor_testing {
+			draw_text_shadow("TEST DU NIVEAU   (ECHAP : retour a l'editeur)", 22, 64, 20, rl.Color{255, 200, 80, 255})
+		} else {
+			rec_txt := format_time(ghost_best.best) if ghost_best.has_data else "--:--.---"
+			draw_text_shadow(frame_format("RECORD {}", rec_txt), 22, 64, 20, rl.Color{220, 230, 255, 255})
+		}
+		if split_show_timer > 0.0 {
+			c := rl.Color{80, 255, 120, 255} if split_delta <= 0.0 else rl.Color{255, 80, 80, 255}
+			draw_text_shadow(frame_format("{:+.3}", split_delta), 22, 90, 32, c)
+		}
+		pw: i32 = 420
+		px := w / 2 - pw / 2
+		py: i32 = 20
+		rl.DrawRectangle(px, py, pw, 8, rl.Color{0, 0, 0, 120})
+		prog := clamp_f32((player_state.s - track_state.start_s) / (track_state.finish_s - track_state.start_s), 0.0, 1.0)
+		rl.DrawRectangle(px, py, i32(f32(pw) * prog), 8, rl.Color{255, 120, 20, 255})
+		for i in 0 ..< CHECKPOINT_COUNT {
+			f := (track_state.checkpoints[i] - track_state.start_s) / (track_state.finish_s - track_state.start_s)
+			rl.DrawRectangle(px + i32(f32(pw) * f) - 1, py - 3, 3, 14, rl.Color{255, 200, 0, 255})
+		}
+		gf, g_ok := ghost_at(ghost_time)
+		if g_ok {
+			frac := clamp_f32((gf.s - track_state.start_s) / (track_state.finish_s - track_state.start_s), 0.0, 1.0)
+			rl.DrawCircle(px + i32(f32(pw) * frac), py + 4, 6.0, rl.Color{120, 200, 255, 220})
+		}
+		rl.DrawCircle(px + i32(f32(pw) * prog), py + 4, 7.0, rl.WHITE)
+		draw_text_center_shadow(current_track_name(), w / 2, py + 14, 16, rl.Color{230, 235, 255, 220})
+	}
+
+	if player_state.off_track {
+		bl := 0.5 + 0.5 * math.sin(f32(rl.GetTime()) * 18.0)
+		r0 := rl.Color{255, 30, 30, u8(90.0 + 80.0 * bl)}
+		r1 := rl.Color{255, 30, 30, 0}
+		e := w / 5
+		rl.DrawRectangleGradientH(0, 0, e, hh, r0, r1)
+		rl.DrawRectangleGradientH(w - e, 0, e, hh, r1, r0)
+		draw_text_center_shadow("HORS PISTE", w / 2, hh - 200, 34, rl.Color{255, 70, 70, u8(150.0 + 105.0 * bl)})
+	}
+
+	if player_state.air && player_state.unit_count > 0 {
+		cn_buf: [160]u8
+		cn := combo_name(&player_state, cn_buf[:])
+		sc_val := combo_score(&player_state)
+		if len(cn) > 0 {
+			sz: i32 = 30
+			for sz > 14 && measure_text_f(cn, sz) > w - 60 do sz -= 2
+			draw_text_center_shadow(cn, w / 2, 62, sz, rl.Color{255, 150, 255, 255})
+			b := combo_bonus(sc_val)
+			t := frame_format("{} pts   +{}% a l'atterrissage", int(sc_val), int(b * 100.0 + 0.5)) if b > 0.0 else frame_format("{} pts   (gros combo = vitesse)", int(sc_val))
+			draw_text_center_shadow(t, w / 2, 62 + sz + 4, 20, rl.Color{120, 255, 160, 255} if b > 0.0 else rl.Color{230, 230, 255, 220})
+		}
+		if player_state.trick_active || player_state.trick_q_count > 0 {
+			draw_text_center_shadow("EN ROTATION - PAS D'ATTERRISSAGE !", w / 2, hh - 230, 22, rl.Color{255, 200, 60, 255})
+		}
+	}
+
+	draw_popups()
+
+	if player_in_real_air(&player_state) && player_state.air_time > 0.15 {
+		tl, ok := predict_landing(&player_state)
+		if ok {
+			c := rl.Vector2{f32(w) - 140.0, f32(hh) - 150.0}
+			r := f32(80.0)
+			rl.DrawCircleV(c, r + 10.0, rl.Color{0, 0, 0, 120})
+			err := landing_error(player_state.pitch, player_state.a, tl)
+			bc := landing_color(err)
+			rl.DrawLineEx(rl.Vector2{c.x - math.cos(tl) * r, c.y - math.sin(tl) * r},
+				rl.Vector2{c.x + math.cos(tl) * r, c.y + math.sin(tl) * r}, 4.0, rl.Color{255, 255, 255, 200})
+			b0 := rl.Vector2{c.x - math.cos(player_state.pitch) * r * 0.75, c.y + math.sin(player_state.pitch) * r * 0.75}
+			b1 := rl.Vector2{c.x + math.cos(player_state.pitch) * r * 0.75, c.y - math.sin(player_state.pitch) * r * 0.75}
+			rl.DrawLineEx(b0, b1, 9.0, bc)
+			rl.DrawCircleV(b1, 7.0, bc)
+			draw_text_center_shadow("ATTERRISSAGE", i32(c.x), i32(c.y + r + 14.0), 16, rl.WHITE)
+			draw_text_center_shadow(frame_format("{:.0} deg", err), i32(c.x), i32(c.y - r - 34.0), 20, bc)
+			if fabs_f32(player_state.a) > 10.0 * DEG_TO_RAD {
+				draw_text_center_shadow("CAP !", i32(c.x), i32(c.y - 10.0), 20, rl.Color{255, 120, 60, 255})
+			}
+		}
+	}
+}
+
+draw_menu :: proc() {
+	w := rl.GetScreenWidth()
+	hh := rl.GetScreenHeight()
+	rl.DrawRectangleGradientV(0, 0, w, hh, rl.Color{8, 16, 34, 170}, rl.Color{8, 16, 34, 90})
+	draw_text_center_shadow("VITESSE", w / 2, 28, 96, rl.WHITE)
+	draw_text_center_shadow("Choisis ta piste avec Q / D", w / 2, 132, 22, rl.Color{210, 225, 255, 255})
+	names := [MENU_TRACK_COUNT]string{"Initiation", "Couloir", "Vertige", "Canyon", "Archipel", "Néon", "Entraînement"}
+	for i in 0 ..< MENU_TRACK_COUNT {
+		row := 0 if i < 4 else 1
+		col := i if i < 4 else i - 4
+		nrow := MENU_TRACK_COUNT - 4 if row != 0 else 4
+		x := w / 2 - i32(nrow * 228 - 20) / 2 + i32(col * 228)
+		y := i32(172 + row * 100)
+		sel := i == current_track
+		r := rl.Rectangle{f32(x), f32(y), 208.0, 88.0}
+		rl.DrawRectangleRounded(r, 0.14, 6, rl.Color{255, 122, 24, 240} if sel else rl.Color{10, 14, 26, 170})
+		if sel do rl.DrawRectangleRoundedLinesEx(r, 0.14, 6, 3.0, rl.WHITE)
+		sub := rl.Color{255, 240, 225, 255} if sel else rl.Color{175, 190, 215, 255}
+		top_txt := "MODE LIBRE" if i == TRAINING_TRACK else frame_format("PISTE {}", i + 1)
+		draw_text_center(top_txt, x + 104, y + 10, 16, sub)
+		draw_text_center(names[i], x + 104, y + 31, 28, rl.WHITE)
+		bot_txt := "tricks, sans chrono" if i == TRAINING_TRACK else (frame_format("record {}", format_time(best_times[i])) if best_times[i] > 0.0 else "pas encore de temps")
+		draw_text_center(bot_txt, x + 104, y + 64, 16, sub)
+	}
+
+	px := w / 2 - 470
+	py: i32 = 382
+	pw: i32 = 940
+	ph: i32 = 196
+	rl.DrawRectangleRounded(rl.Rectangle{f32(px), f32(py), f32(pw), f32(ph)}, 0.08, 6, rl.Color{10, 14, 26, 175})
+	draw_text_f("Contrôles", px + 24, py + 14, 22, rl.Color{255, 200, 80, 255})
+	Key_Pair :: struct { keys: string, what: string }
+	ctl := [6]Key_Pair{
+		{"Q D", "tourner"}, {"Espace", "sauter (ollie)"}, {"S", "position aéro, collé au sol"},
+		{"Ctrl", "drift : charge le boost"}, {"Maj", "boost"}, {"R", "recommencer"},
+	}
+	for i in 0 ..< 6 {
+		cx := px + 24 + i32((i % 2) * 460)
+		cy := py + 50 + i32((i / 2) * 46)
+		kw := draw_key_sequence(ctl[i].keys, cx, cy, 34, true)
+		draw_text_f(ctl[i].what, cx + kw + 14, cy + 6, 22, rl.WHITE)
+	}
+
+	nav := [5]Key_Pair{
+		{"Entrée", "jouer"}, {"T", "tricks et figures"}, {"Tab", "replays"}, {"N", "mes niveaux"}, {"Échap", "quitter"},
+	}
+	tot: i32 = 0
+	for i in 0 ..< 5 {
+		tot += draw_key_sequence(nav[i].keys, 0, 0, 34, false) + 12 + measure_text_f(nav[i].what, 22) + 40
+	}
+	nx := w / 2 - (tot - 40) / 2
+	ny := hh - 62
+	for i in 0 ..< 5 {
+		nx += draw_key_sequence(nav[i].keys, nx, ny, 34, true) + 12
+		draw_text_f(nav[i].what, nx, ny + 6, 22, rl.Color{255, 200, 80, 255} if i == 1 else rl.WHITE)
+		nx += measure_text_f(nav[i].what, 22) + 40
+	}
+}
+
+draw_sky :: proc() {
+	theme := current_theme()
+	w := rl.GetScreenWidth()
+	hh := rl.GetScreenHeight()
+	f := rl.vector3_subtract(game_camera.target, game_camera.position)
+	f.y = 0.0
+	if rl.vector3_length(f) < 1e-3 do f = v3(0, 0, 1)
+	f = rl.vector3_normalize(f)
+	hy := rl.GetWorldToScreen(rl.vector3_add(game_camera.position, rl.vector3_scale(f, 5000.0)), game_camera).y
+	hy = clamp_f32(hy, f32(-hh), 2.0 * f32(hh))
+	rl.DrawRectangleGradientV(0, i32(hy) - hh, w, hh, theme.sky_top, theme.fog)
+	rl.DrawRectangle(0, 0, w, i32(hy) - hh, theme.sky_top)
+	rl.DrawRectangleGradientV(0, i32(hy), w, hh / 2, theme.fog, theme.sky_bottom)
+	rl.DrawRectangle(0, i32(hy) + hh / 2, w, hh, theme.sky_bottom)
+	if !theme.sun do return
+	sd := rl.vector3_normalize(v3(0.25, 0.07, 1.0))
+	if rl.vector3_dot(sd, rl.vector3_normalize(rl.vector3_subtract(game_camera.target, game_camera.position))) < 0.2 do return
+	c := rl.GetWorldToScreen(rl.vector3_add(game_camera.position, rl.vector3_scale(sd, 5000.0)), game_camera)
+	r := f32(hh) * 0.16
+	if theme.sun_stripes {
+		y := -r
+		for y < r {
+			t := (y + r) / (2.0 * r)
+			skip := y > 0.0 && fmod_f32(y, r * 0.22) < r * 0.22 * clamp_f32(y / r, 0.15, 0.8)
+			if !skip {
+				hw := math.sqrt(fmax_f32(0.0, r * r - y * y))
+				rl.DrawRectangle(i32(c.x - hw), i32(c.y + y), i32(2.0 * hw), 2, rl.ColorLerp(theme.sun1, theme.sun2, t))
+			}
+			y += 2.0
+		}
+	} else {
+		rl.DrawCircleGradient(c, r * 2.2, rl.Fade(theme.sun1, 0.55), rl.Fade(theme.sun2, 0.0))
+		rl.DrawCircleV(c, r * 0.55, theme.sun1)
+	}
+}

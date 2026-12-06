@@ -1,0 +1,157 @@
+#module raylib
+
+// Single-precision 2D/3D vector and 4x4 matrix operations matching raymath.h conventions.
+
+#import "std:math"
+
+vector2_distance :: proc "contextless" (first: Vector2, second: Vector2) -> f32 {
+	delta_x := first.x - second.x
+	delta_y := first.y - second.y
+	return math.sqrt(delta_x * delta_x + delta_y * delta_y)
+}
+
+vector3_add :: proc "contextless" (first: Vector3, second: Vector3) -> Vector3 {
+	return Vector3{first.x + second.x, first.y + second.y, first.z + second.z}
+}
+
+vector3_subtract :: proc "contextless" (first: Vector3, second: Vector3) -> Vector3 {
+	return Vector3{first.x - second.x, first.y - second.y, first.z - second.z}
+}
+
+vector3_scale :: proc "contextless" (vector: Vector3, scalar: f32) -> Vector3 {
+	return Vector3{vector.x * scalar, vector.y * scalar, vector.z * scalar}
+}
+
+vector3_negate :: proc "contextless" (vector: Vector3) -> Vector3 {
+	return Vector3{-vector.x, -vector.y, -vector.z}
+}
+
+vector3_dot :: proc "contextless" (first: Vector3, second: Vector3) -> f32 {
+	return first.x * second.x + first.y * second.y + first.z * second.z
+}
+
+vector3_cross :: proc "contextless" (first: Vector3, second: Vector3) -> Vector3 {
+	return Vector3{
+		first.y * second.z - first.z * second.y,
+		first.z * second.x - first.x * second.z,
+		first.x * second.y - first.y * second.x,
+	}
+}
+
+vector3_length :: proc "contextless" (vector: Vector3) -> f32 {
+	return math.sqrt(vector.x * vector.x + vector.y * vector.y + vector.z * vector.z)
+}
+
+vector3_distance :: proc "contextless" (first: Vector3, second: Vector3) -> f32 {
+	return vector3_length(vector3_subtract(first, second))
+}
+
+vector3_normalize :: proc "contextless" (vector: Vector3) -> Vector3 {
+	length := vector3_length(vector)
+	if length == 0.0 do return vector
+	inverse := f32(1.0) / length
+	return Vector3{vector.x * inverse, vector.y * inverse, vector.z * inverse}
+}
+
+vector3_lerp :: proc "contextless" (start: Vector3, end: Vector3, factor: f32) -> Vector3 {
+	return Vector3{
+		start.x + factor * (end.x - start.x),
+		start.y + factor * (end.y - start.y),
+		start.z + factor * (end.z - start.z),
+	}
+}
+
+matrix_identity :: proc "contextless" () -> Matrix {
+	return Matrix{
+		1.0, 0.0, 0.0, 0.0,
+		0.0, 1.0, 0.0, 0.0,
+		0.0, 0.0, 1.0, 0.0,
+		0.0, 0.0, 0.0, 1.0,
+	}
+}
+
+matrix_translate :: proc "contextless" (x: f32, y: f32, z: f32) -> Matrix {
+	return Matrix{
+		1.0, 0.0, 0.0, x,
+		0.0, 1.0, 0.0, y,
+		0.0, 0.0, 1.0, z,
+		0.0, 0.0, 0.0, 1.0,
+	}
+}
+
+matrix_rotate_y :: proc "contextless" (angle: f32) -> Matrix {
+	sine_value, cosine_value := math.sincos(angle)
+	return Matrix{
+		cosine_value,  0.0, sine_value,   0.0,
+		0.0,           1.0, 0.0,          0.0,
+		-sine_value,   0.0, cosine_value, 0.0,
+		0.0,           0.0, 0.0,          1.0,
+	}
+}
+
+matrix_rotate_z :: proc "contextless" (angle: f32) -> Matrix {
+	sine_value, cosine_value := math.sincos(angle)
+	return Matrix{
+		cosine_value, -sine_value, 0.0, 0.0,
+		sine_value,   cosine_value, 0.0, 0.0,
+		0.0,          0.0,          1.0, 0.0,
+		0.0,          0.0,          0.0, 1.0,
+	}
+}
+
+// Multiplies matrices matching raymath.h MatrixMultiply(left, right) convention.
+matrix_multiply :: proc "contextless" (left: Matrix, right: Matrix) -> Matrix {
+	result: Matrix
+	result.m0 = left.m0 * right.m0 + left.m1 * right.m4 + left.m2 * right.m8 + left.m3 * right.m12
+	result.m1 = left.m0 * right.m1 + left.m1 * right.m5 + left.m2 * right.m9 + left.m3 * right.m13
+	result.m2 = left.m0 * right.m2 + left.m1 * right.m6 + left.m2 * right.m10 + left.m3 * right.m14
+	result.m3 = left.m0 * right.m3 + left.m1 * right.m7 + left.m2 * right.m11 + left.m3 * right.m15
+	result.m4 = left.m4 * right.m0 + left.m5 * right.m4 + left.m6 * right.m8 + left.m7 * right.m12
+	result.m5 = left.m4 * right.m1 + left.m5 * right.m5 + left.m6 * right.m9 + left.m7 * right.m13
+	result.m6 = left.m4 * right.m2 + left.m5 * right.m6 + left.m6 * right.m10 + left.m7 * right.m14
+	result.m7 = left.m4 * right.m3 + left.m5 * right.m7 + left.m6 * right.m11 + left.m7 * right.m15
+	result.m8 = left.m8 * right.m0 + left.m9 * right.m4 + left.m10 * right.m8 + left.m11 * right.m12
+	result.m9 = left.m8 * right.m1 + left.m9 * right.m5 + left.m10 * right.m9 + left.m11 * right.m13
+	result.m10 = left.m8 * right.m2 + left.m9 * right.m6 + left.m10 * right.m10 + left.m11 * right.m14
+	result.m11 = left.m8 * right.m3 + left.m9 * right.m7 + left.m10 * right.m11 + left.m11 * right.m15
+	result.m12 = left.m12 * right.m0 + left.m13 * right.m4 + left.m14 * right.m8 + left.m15 * right.m12
+	result.m13 = left.m12 * right.m1 + left.m13 * right.m5 + left.m14 * right.m9 + left.m15 * right.m13
+	result.m14 = left.m12 * right.m2 + left.m13 * right.m6 + left.m14 * right.m10 + left.m15 * right.m14
+	result.m15 = left.m12 * right.m3 + left.m13 * right.m7 + left.m14 * right.m11 + left.m15 * right.m15
+	return result
+}
+
+// Right-handed OpenGL look-at matrix matching raymath.h MatrixLookAt.
+matrix_look_at :: proc "contextless" (eye: Vector3, target: Vector3, up: Vector3) -> Matrix {
+	vz := vector3_normalize(vector3_subtract(eye, target))
+	vx := vector3_normalize(vector3_cross(up, vz))
+	vy := vector3_cross(vz, vx)
+	return Matrix{
+		vx.x, vx.y, vx.z, -vector3_dot(vx, eye),
+		vy.x, vy.y, vy.z, -vector3_dot(vy, eye),
+		vz.x, vz.y, vz.z, -vector3_dot(vz, eye),
+		0.0,  0.0,  0.0,  1.0,
+	}
+}
+
+// Right-handed OpenGL perspective projection matrix matching raymath.h MatrixPerspective.
+matrix_perspective :: proc "contextless" (fovy_radians: f64, aspect: f64, near_plane: f64, far_plane: f64) -> Matrix {
+	top := near_plane * math.tan(fovy_radians * 0.5)
+	bottom := -top
+	right := top * aspect
+	left := -right
+
+	rl_span := f32(right - left)
+	tb_span := f32(top - bottom)
+	fn_span := f32(far_plane - near_plane)
+
+	result: Matrix
+	result.m0 = (f32(near_plane) * 2.0) / rl_span
+	result.m5 = (f32(near_plane) * 2.0) / tb_span
+	result.m8 = f32(right + left) / rl_span
+	result.m9 = f32(top + bottom) / tb_span
+	result.m10 = -f32(far_plane + near_plane) / fn_span
+	result.m11 = -1.0
+	result.m14 = -(f32(far_plane) * f32(near_plane) * 2.0) / fn_span
+	return result
+}

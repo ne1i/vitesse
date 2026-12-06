@@ -1,0 +1,120 @@
+#module build
+
+// Programmable Formula build script for Vitesse.
+// Emits Linux dynamic ELF64 or Windows PE32+ executables directly without an
+// external linker, linking only against Raylib at runtime.
+//
+// Usage:
+//   formula --out build build build.fm -D ELF_INTERPRETER=/nix/.../ld-linux-x86-64.so.2 -D RAYLIB_LIB=/nix/.../lib
+//   formula --release --out build build build.fm ...
+//   formula --out build build build.fm -D TARGET=test ...
+//   formula --target windows --out build build build.fm
+
+#import "base:compiler"
+#import "base:target"
+#import "std:binary/elf"
+#import "std:binary/pe"
+#import "std:memory"
+#import "std:strings"
+#import "std:sys/windows"
+
+BUILD_TARGET    :: #config(TARGET, "game")
+ELF_INTERPRETER :: #config(ELF_INTERPRETER, "/lib64/ld-linux-x86-64.so.2")
+RAYLIB_LIB      :: #config(RAYLIB_LIB, "")
+OUTPUT_NAME     :: #config(OUTPUT_NAME, "")
+
+#run build()
+
+build :: proc() {
+	backing := compiler.bytes_new(1024 * 1024)
+	arena := memory.arena_make(backing)
+
+	source_root := "src/game"
+	entry_name := "main"
+	output_name := "vitesse"
+	#if target.OS == .Windows {
+		output_name = "vitesse.exe"
+	}
+
+	if BUILD_TARGET == "test" {
+		source_root = "tests"
+		entry_name = "main"
+		#if target.OS == .Windows {
+			output_name = "level_test.exe"
+		} else {
+			output_name = "level_test"
+		}
+	}
+	if len(OUTPUT_NAME) > 0 {
+		output_name = OUTPUT_NAME
+	}
+
+	workspace := compiler.workspace_create()
+	assert(compiler.workspace_compile(workspace, source_root))
+
+	#if target.OS == .Windows {
+		kernel32_names := windows.KERNEL32_PROCEDURES
+		// List all Raylib and rlgl symbols declared in src/raylib/raylib.fm.
+		raylib_names := [?]string{
+			"InitWindow", "CloseWindow", "WindowShouldClose", "IsWindowReady",
+			"ToggleBorderlessWindowed", "SetWindowIcon", "SetWindowSize",
+			"GetScreenWidth", "GetScreenHeight", "GetRenderWidth", "GetRenderHeight",
+			"SetClipboardText", "GetClipboardText",
+			"ShowCursor", "HideCursor", "IsCursorHidden", "SetMouseCursor",
+			"ClearBackground", "BeginDrawing", "EndDrawing",
+			"BeginMode3D", "EndMode3D", "BeginTextureMode", "EndTextureMode",
+			"BeginShaderMode", "EndShaderMode", "BeginScissorMode", "EndScissorMode",
+			"LoadShaderFromMemory", "GetShaderLocation", "SetShaderValue", "GetWorldToScreen",
+			"SetTargetFPS", "GetFrameTime", "GetTime", "DrawFPS", "TakeScreenshot",
+			"SetConfigFlags", "SetTraceLogLevel", "MemAlloc", "MemRealloc", "MemFree",
+			"IsFileDropped", "LoadDroppedFiles", "UnloadDroppedFiles",
+			"CompressData", "DecompressData",
+			"IsKeyPressed", "IsKeyPressedRepeat", "IsKeyDown", "GetCharPressed", "SetExitKey",
+			"IsMouseButtonPressed", "IsMouseButtonDown", "GetMousePosition", "GetMouseDelta", "GetMouseWheelMove",
+			"DrawLineEx", "DrawTriangle", "DrawRectangle", "DrawRectangleRec",
+			"DrawRectangleGradientV", "DrawRectangleGradientH", "DrawRectangleLines",
+			"DrawRectangleRounded", "DrawRectangleRoundedLinesEx",
+			"DrawCircle", "DrawCircleV", "DrawCircleGradient", "DrawCircleLinesV",
+			"CheckCollisionPointRec",
+			"LoadImageFromMemory", "LoadImageFromTexture", "LoadImageFromScreen",
+			"UnloadImage", "ExportImage", "ImageFlipVertical",
+			"LoadTextureFromImage", "LoadRenderTexture", "SetTextureFilter", "SetTextureWrap",
+			"DrawTextureRec", "Fade", "ColorBrightness", "ColorLerp", "DrawText", "MeasureText",
+			"DrawLine3D", "DrawTriangle3D", "DrawCube", "DrawCubeWires",
+			"DrawCylinder", "DrawCylinderEx", "DrawCylinderWires",
+			"UploadMesh", "DrawMesh", "LoadMaterialDefault", "LoadModelFromMesh", "UnloadModel", "DrawModel",
+			"InitAudioDevice", "CloseAudioDevice", "IsAudioDeviceReady",
+			"LoadAudioStream", "UnloadAudioStream", "PlayAudioStream", "SetAudioStreamCallback",
+			"rlPushMatrix", "rlPopMatrix", "rlTranslatef", "rlRotatef",
+			"rlGetCullDistanceNear", "rlGetCullDistanceFar",
+			"rlEnableBackfaceCulling", "rlDisableBackfaceCulling",
+			"rlGetShaderIdDefault", "rlGetShaderLocsDefault",
+			"rlDrawRenderBatchActive", "rlReadScreenPixels",
+		}
+		imports := [2]pe.Import_Library{
+			{library_name = "kernel32.dll", procedures = kernel32_names[:]},
+			{library_name = "raylib.dll",   procedures = raylib_names[:]},
+		}
+		subsystem := pe.SUBSYSTEM_WINDOWS_GUI if BUILD_TARGET == "game" else pe.SUBSYSTEM_WINDOWS_CUI
+		assert(pe.write_windows(workspace, entry_name, subsystem, imports[:], nil, output_name))
+	} else {
+		rpath := "$ORIGIN"
+		if len(RAYLIB_LIB) > 0 {
+			builder := strings.builder_make(0, memory.arena_allocator(&arena))
+			_, w1 := strings.builder_write_string(&builder, "$ORIGIN:")
+			_, w2 := strings.builder_write_string(&builder, RAYLIB_LIB)
+			assert(w1 == .None && w2 == .None)
+			rpath = strings.to_string(&builder)
+		}
+
+		if compiler.foreign_count(workspace) == 0 {
+			assert(elf.write(workspace, entry_name, output_name))
+		} else {
+			libraries := [1]elf.Import_Library{{
+				library_name = "libraylib.so",
+				procedures   = nil,
+			}}
+			assert(elf.write_dynamic(workspace, entry_name, output_name, libraries[:], ELF_INTERPRETER, rpath))
+		}
+	}
+}

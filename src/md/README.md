@@ -14,4 +14,4 @@ Vitesse est un jeu de descente 3D axé sur la vitesse, les sauts, les figures et
 
 ## File Index
 
-(Aucun autre fichier pour l'instant.)
+- [architecture.md](architecture.md) : architecture Formula, découpage des modules, liaison Raylib 6.2, construction et stratégie mémoire.

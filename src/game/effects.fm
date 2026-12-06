@@ -1,0 +1,64 @@
+#module game
+
+// Visual effects state: popups, snow particles, burst particles, and speed lines.
+
+rl :: #import "../raylib"
+
+popups: [MAX_POPUPS]Popup
+screen_shake: f32
+screen_flash: f32
+screen_flash_color: rl.Color = rl.WHITE
+
+// Training mode statistics
+last_combo_name: [160]u8
+last_combo_name_len: int
+best_combo_name: [160]u8
+best_combo_name_len: int
+last_combo_score: f32
+best_combo_score: f32
+last_land_error: f32 = -1.0
+tricks_landed: int
+tricks_crashed: int
+slowmo_enabled: bool
+
+particles: [MAX_PARTICLES]Particle
+particle_index: int
+snow_particles: [SNOW_COUNT]rl.Vector3
+speed_lines: [SPEED_LINE_COUNT]Speed_Line
+
+add_popup :: proc(text: string, color: rl.Color) {
+	record_event(text, color)
+	for i := MAX_POPUPS - 1; i > 0; i -= 1 {
+		popups[i] = popups[i - 1]
+	}
+	popups[0] = Popup{
+		color    = color,
+		life     = 1.3,
+		max_life = 1.3,
+	}
+	limit := len(text)
+	if limit > 47 do limit = 47
+	popups[0].text_length = copy_into_buffer(popups[0].text[:47], text[:limit])
+}
+
+popup_text :: proc "contextless" (popup: ^Popup) -> string {
+	return transmute(string)(popup.text[:popup.text_length])
+}
+
+trigger_flash :: proc "contextless" (color: rl.Color, amount: f32) {
+	screen_flash_color = color
+	screen_flash = amount
+}
+
+spawn_particle :: proc "contextless" (pos: rl.Vector3, vel: rl.Vector3, life: f32, size: f32, color: rl.Color) {
+	q := &particles[particle_index]
+	particle_index = (particle_index + 1) % MAX_PARTICLES
+	q^ = Particle{
+		pos      = pos,
+		vel      = vel,
+		life     = life,
+		max_life = life,
+		size     = size,
+		color    = color,
+	}
+}
