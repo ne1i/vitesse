@@ -4,7 +4,7 @@ ELF_INTERPRETER ?= $(or $(VITESSE_ELF_INTERPRETER),$(if $(NIX_CC),$(shell cat "$
 RAYLIB_LIB ?= $(or $(VITESSE_RAYLIB_LIB),$(shell pkg-config --variable=libdir raylib 2>/dev/null))
 
 BUILD_DEFINES = -D ELF_INTERPRETER="$(ELF_INTERPRETER)" -D RAYLIB_LIB="$(RAYLIB_LIB)"
-SOURCES = build.fm $(wildcard src/raylib/*.fm) $(wildcard src/game/*.fm) rider_model.h $(wildcard assets/*)
+SOURCES = build.fm $(wildcard src/raylib/*.fm) $(wildcard src/game/*.fm) rider_model.h $(wildcard assets/*) $(wildcard assets/models/*.obj)
 
 vitesse: $(SOURCES)
 	@mkdir -p build
@@ -20,6 +20,10 @@ check:
 	$(FORMULA) check src/raylib
 	$(FORMULA) check src/game
 	$(FORMULA) check tests
+	$(FORMULA) check tools/gen_assets.fm
+
+assets:
+	$(FORMULA) run tools/gen_assets.fm
 
 run: vitesse
 	./vitesse
@@ -39,4 +43,4 @@ dist:
 	install -m755 $$(nix build path:.#portable --no-link --print-out-paths)/bin/vitesse-linux-x86_64 dist/
 	install -m755 $$(nix build path:.#windows --no-link --print-out-paths)/bin/vitesse.exe dist/
 
-.PHONY: release check run clean test dist
+.PHONY: release check assets run clean test dist

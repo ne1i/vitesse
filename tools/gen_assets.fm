@@ -1,0 +1,517 @@
+#module gen_assets
+
+// Pure Formula asset compiler: generates sculpted, smooth-normal Wavefront .obj world models
+// into assets/models/ (which src/game/assets.fm embeds into .rodata at compile time via #load).
+//
+// Run: formula run tools/gen_assets.fm [out_dir]
+
+#import "std:collections"
+#import "std:format"
+#import "std:geometry"
+#import "std:math"
+#import "std:os"
+#import "std:strings"
+
+Vec3 :: geometry.Vec3
+
+Tri :: struct {
+	a, b, c: int,
+	mat:     string,
+}
+
+Sculpt :: struct {
+	name:  string,
+	verts: collections.Array(Vec3),
+	tris:  collections.Array(Tri),
+}
+
+sculpt_make :: proc(name: string) -> Sculpt {
+	alloc := os.heap_allocator()
+	return Sculpt{
+		name  = name,
+		verts = collections.array_make(Vec3, 512, alloc),
+		tris  = collections.array_make(Tri, 1024, alloc),
+	}
+}
+
+sculpt_destroy :: proc(s: ^Sculpt) {
+	collections.destroy(&s.verts)
+	collections.destroy(&s.tris)
+}
+
+s_v :: proc(s: ^Sculpt, p: Vec3) -> int {
+	idx := len(collections.to_slice(&s.verts))
+	_ = collections.append(&s.verts, p)
+	return idx
+}
+
+s_tri :: proc(s: ^Sculpt, a, b, c: int, mat: string) {
+	_ = collections.append(&s.tris, Tri{a = a, b = b, c = c, mat = mat})
+}
+
+s_quad :: proc(s: ^Sculpt, a, b, c, d: int, mat: string) {
+	s_tri(s, a, b, c, mat)
+	s_tri(s, a, c, d, mat)
+}
+
+hsh :: proc "contextless" (a, b, seed: int) -> f32 {
+	h := u32(a * 73856093) ~ u32(b * 19349663) ~ u32(seed * 83492791)
+	h = (h ~ (h >> 13)) * 1274126177
+	return f32((h >> 8) & 0xFFFF) / 65535.0
+}
+
+// Lofts a grid of rings (nu x nv) into triangles, optionally wrapping u or capping ends.
+s_loft :: proc(s: ^Sculpt, rings: [][]Vec3, mat_fn: proc(i, k: int) -> string, closed_u: bool = false, cap0: bool = true, cap1: bool = true) {
+	nu := len(rings)
+	if nu < 2 do return
+	nv := len(rings[0])
+	alloc := os.heap_allocator()
+	ids := collections.array_make(int, nu * nv, alloc)
+	defer collections.destroy(&ids)
+	for i in 0 ..< nu {
+		for k in 0 ..< nv {
+			_ = collections.append(&ids, s_v(s, rings[i][k]))
+		}
+	}
+	v_at := collections.to_slice(&ids)
+	limit := nu if closed_u else nu - 1
+	for i in 0 ..< limit {
+		i1 := (i + 1) % nu
+		for k in 0 ..< nv {
+			k1 := (k + 1) % nv
+			s_quad(s, v_at[i * nv + k], v_at[i * nv + k1], v_at[i1 * nv + k1], v_at[i1 * nv + k], mat_fn(i, k))
+		}
+	}
+	if !closed_u && cap0 {
+		c := Vec3{}
+		for p in rings[0] do c = geometry.vec3_add(c, p)
+		ci := s_v(s, geometry.vec3_scale(c, 1.0 / f32(nv)))
+		for k in 0 ..< nv {
+			k1 := (k + 1) % nv
+			s_tri(s, v_at[k1], v_at[k], ci, mat_fn(0, k))
+		}
+	}
+	if !closed_u && cap1 {
+		last := nu - 1
+		c := Vec3{}
+		for p in rings[last] do c = geometry.vec3_add(c, p)
+		ci := s_v(s, geometry.vec3_scale(c, 1.0 / f32(nv)))
+		for k in 0 ..< nv {
+			k1 := (k + 1) % nv
+			s_tri(s, v_at[last * nv + k], v_at[last * nv + k1], ci, mat_fn(last - 1, k))
+		}
+	}
+}
+
+// Beveled octagonal tapered prism (never a sharp raw cube).
+s_tube_box :: proc(s: ^Sculpt, cx, y0, y1, cz, sx0, sz0, sx1, sz1: f32, mat: string, bevel: f32 = 0.22) {
+	oct := proc "contextless" (cx, y, cz, sx, sz, bev: f32) -> [8]Vec3 {
+		hx, hz := sx * 0.5, sz * 0.5
+		bx, bz := hx * (1.0 - bev), hz * (1.0 - bev)
+		return [8]Vec3{
+			{cx + bx, y, cz + hz}, {cx + hx, y, cz + bz},
+			{cx + hx, y, cz - bz}, {cx + bx, y, cz - hz},
+			{cx - bx, y, cz - hz}, {cx - hx, y, cz - bz},
+			{cx - hx, y, cz + bz}, {cx - bx, y, cz + hz},
+		}
+	}
+	r0 := oct(cx, y0, cz, sx0, sz0, bevel)
+	r1 := oct(cx, y1, cz, sx1, sz1, bevel)
+	rings := [2][]Vec3{r0[:], r1[:]}
+	_ = mat
+	// Emit directly so mat doesn't need closure capture
+	i0: [8]int
+	i1: [8]int
+	for k in 0 ..< 8 {
+		i0[k] = s_v(s, r0[k])
+		i1[k] = s_v(s, r1[k])
+	}
+	for k in 0 ..< 8 {
+		k1 := (k + 1) % 8
+		s_quad(s, i0[k], i0[k1], i1[k1], i1[k], mat)
+	}
+	c0 := s_v(s, Vec3{cx, y0, cz})
+	c1 := s_v(s, Vec3{cx, y1, cz})
+	for k in 0 ..< 8 {
+		k1 := (k + 1) % 8
+		s_tri(s, i0[k1], i0[k], c0, mat)
+		s_tri(s, i1[k], i1[k1], c1, mat)
+	}
+}
+
+// Computes area-weighted smooth vertex normals and writes standard Wavefront .obj (v, vn, usemtl, f).
+sculpt_export_obj :: proc(s: ^Sculpt, path: string) {
+	alloc := os.heap_allocator()
+	verts := collections.to_slice(&s.verts)
+	tris := collections.to_slice(&s.tris)
+
+	norms := collections.array_make(Vec3, len(verts), alloc)
+	defer collections.destroy(&norms)
+	for _ in 0 ..< len(verts) do _ = collections.append(&norms, Vec3{})
+	ns := collections.to_slice(&norms)
+
+	for t in tris {
+		ab := geometry.vec3_sub(verts[t.b], verts[t.a])
+		ac := geometry.vec3_sub(verts[t.c], verts[t.a])
+		fn := geometry.vec3_cross(ab, ac)
+		ns[t.a] = geometry.vec3_add(ns[t.a], fn)
+		ns[t.b] = geometry.vec3_add(ns[t.b], fn)
+		ns[t.c] = geometry.vec3_add(ns[t.c], fn)
+	}
+	for i in 0 ..< len(ns) {
+		if geometry.vec3_length(ns[i]) > 1e-6 do ns[i] = geometry.vec3_normalize(ns[i])
+		else do ns[i] = Vec3{0, 1, 0}
+	}
+
+	b := strings.builder_make(16384, alloc)
+	defer strings.destroy(&b)
+	_, _ = format.write(&b, "# Vitesse sculpted asset (generated by tools/gen_assets.fm): {}\n", s.name)
+	_, _ = format.write(&b, "o {}\n", s.name)
+	for v in verts {
+		_, _ = format.write(&b, "v {:.3} {:.3} {:.3}\n", v.x, v.y, v.z)
+	}
+	for n in ns {
+		_, _ = format.write(&b, "vn {:.3} {:.3} {:.3}\n", n.x, n.y, n.z)
+	}
+	cur_mat := ""
+	for t in tris {
+		if t.mat != cur_mat {
+			_, _ = format.write(&b, "usemtl {}\n", t.mat)
+			cur_mat = t.mat
+		}
+		a1, b1, c1 := t.a + 1, t.b + 1, t.c + 1
+		_, _ = format.write(&b, "f {}//{} {}//{} {}//{}\n", a1, a1, b1, b1, c1, c1)
+	}
+	out_str := strings.to_string(&b)
+	err := os.write_entire_file(path, transmute([]u8)out_str)
+	if err != .None {
+		format.println("ERROR writing {}", path)
+	} else {
+		format.println("OBJ {}: {} verts, {} tris -> {}", s.name, len(verts), len(tris), path)
+	}
+}
+
+// ---------------------------------------------------------------- Sculpted World Models
+
+build_rock_arch :: proc(out_dir: string) {
+	s := sculpt_make("rock_arch")
+	defer sculpt_destroy(&s)
+	nu :: 22
+	nv :: 10
+	span :: f32(39.0)
+	height :: f32(37.0)
+	alloc := os.heap_allocator()
+	ring_buf := collections.array_make(Vec3, (nu + 1) * nv, alloc)
+	defer collections.destroy(&ring_buf)
+	for i in 0 ..= nu {
+		u := f32(i) / f32(nu)
+		sa, ca := math.sine_cosine(math.HALF_TURN * math.Turns(u))
+		cx := -f32(ca) * span
+		cy := f32(sa) * height - 6.0
+		rx_dir, ry_dir := -f32(ca), f32(sa)
+		flare := 1.0 + 1.15 * (1.0 - f32(sa)) * (1.0 - f32(sa))
+		rad_r := 3.8 * flare
+		rad_z := 6.2 * (0.85 + 0.35 * (1.0 - f32(sa)))
+		for k in 0 ..< nv {
+			sth, cth := math.sine_cosine(math.FULL_TURN * math.Turns(k) / math.Turns(nv))
+			th := f32(math.TAU) * f32(k) / f32(nv)
+			crag := 1.0 + 0.14 * math.sin(th * 3.0 + u * 9.0) + 0.08 * (hsh(i, k, 11) - 0.5)
+			dr := f32(cth) * rad_r * crag
+			dz := f32(sth) * rad_z * crag
+			_ = collections.append(&ring_buf, Vec3{cx + rx_dir * dr, cy + ry_dir * dr, dz})
+		}
+	}
+	rb := collections.to_slice(&ring_buf)
+	rings: [nu + 1][]Vec3
+	for i in 0 ..= nu do rings[i] = rb[i * nv : (i + 1) * nv]
+	arch_mat :: proc(i, k: int) -> string {
+		u := (f32(i) + 0.5) / 22.0
+		sa, _ := math.sine_cosine(math.HALF_TURN * math.Turns(u))
+		_, cth := math.sine_cosine(math.FULL_TURN * math.Turns(f64(k) + 0.5) / math.Turns(10))
+		if f32(sa) > 0.42 && f32(cth) > 0.25 do return "snow"
+		return "granite_hi" if ((i + k) % 3) == 0 else "granite"
+	}
+	s_loft(&s, rings[:], arch_mat, false, true, true)
+	p_buf: [256]u8
+	p, _ := format.to_buffer(p_buf[:], "{}/rock_arch.obj", out_dir)
+	sculpt_export_obj(&s, p)
+}
+
+build_festival_arch :: proc(out_dir: string) {
+	s := sculpt_make("festival_arch")
+	defer sculpt_destroy(&s)
+	sides := [2]f32{-1.0, 1.0}
+	legs := [2]f32{-2.2, 2.2}
+	for side in sides {
+		for leg_z in legs {
+			pts: [6 * 8]Vec3
+			for j in 0 ..< 6 {
+				t := f32(j) / 5.0
+				y := -3.0 + t * 21.0
+				x := side * (19.0 - t * 2.8)
+				z := leg_z * (1.0 - t * 0.72)
+				r := 0.75 * (1.15 - 0.35 * t)
+				for k in 0 ..< 8 {
+					sk, ck := math.sine_cosine(math.FULL_TURN * math.Turns(k) / math.Turns(8))
+					pts[j * 8 + k] = Vec3{x + r * f32(ck), y, z + r * f32(sk)}
+				}
+			}
+			rings: [6][]Vec3
+			for j in 0 ..< 6 do rings[j] = pts[j * 8 : (j + 1) * 8]
+			leg_mat :: proc(i, k: int) -> string {
+				_ = k
+				if i == 2 do return "neon_orange"
+				if i == 3 do return "neon_cyan"
+				return "steel"
+			}
+			s_loft(&s, rings[:], leg_mat)
+		}
+	}
+	// Curved overhanging neon banner arch
+	nb :: 16
+	b_pts: [(nb + 1) * 8]Vec3
+	for i in 0 ..= nb {
+		u := f32(i) / f32(nb)
+		x := -18.2 + u * 36.4
+		su, _ := math.sine_cosine(math.HALF_TURN * math.Turns(u))
+		arc := f32(su) * 2.6
+		y0, y1 := 14.2 + arc, 17.8 + arc
+		z0, z1 := f32(-0.85), f32(0.85)
+		prof := [8]Vec3{
+			{x, y0 + 0.35, z1}, {x, y1 - 0.35, z1}, {x, y1, z1 * 0.45}, {x, y1, z0 * 0.45},
+			{x, y1 - 0.35, z0}, {x, y0 + 0.35, z0}, {x, y0, z0 * 0.45}, {x, y0, z1 * 0.45},
+		}
+		for k in 0 ..< 8 do b_pts[i * 8 + k] = prof[k]
+	}
+	b_rings: [nb + 1][]Vec3
+	for i in 0 ..= nb do b_rings[i] = b_pts[i * 8 : (i + 1) * 8]
+	ban_mat :: proc(i, k: int) -> string {
+		_ = i
+		if k == 2 || k == 3 do return "gold"
+		if k == 6 || k == 7 do return "neon_cyan"
+		return "neon_orange"
+	}
+	s_loft(&s, b_rings[:], ban_mat)
+	// Fluttering triangular street pennants
+	for p in 0 ..< 11 {
+		u := (f32(p) + 0.5) / 11.0
+		px := -14.5 + u * 29.0
+		su, _ := math.sine_cosine(math.HALF_TURN * math.Turns(u))
+		py := 14.1 + f32(su) * 2.5
+		mat := "gold" if (p % 2) == 0 else "neon_cyan"
+		v0 := s_v(&s, Vec3{px - 0.95, py, 0.25})
+		v1 := s_v(&s, Vec3{px + 0.95, py, 0.25})
+		v2 := s_v(&s, Vec3{px, py - 2.4, 0.55 if (p % 2) == 0 else -0.35})
+		v3 := s_v(&s, Vec3{px - 0.95, py, -0.25})
+		v4 := s_v(&s, Vec3{px + 0.95, py, -0.25})
+		s_tri(&s, v0, v1, v2, mat)
+		s_tri(&s, v4, v3, v2, mat)
+	}
+	p_buf: [256]u8
+	p, _ := format.to_buffer(p_buf[:], "{}/festival_arch.obj", out_dir)
+	sculpt_export_obj(&s, p)
+}
+
+build_boost_ring :: proc(out_dir: string) {
+	s := sculpt_make("boost_ring")
+	defer sculpt_destroy(&s)
+	nu :: 20
+	nv :: 8
+	r_maj :: f32(4.65)
+	r_min :: f32(0.62)
+	pts: [nu * nv]Vec3
+	for i in 0 ..< nu {
+		sa, ca := math.sine_cosine(math.FULL_TURN * math.Turns(i) / math.Turns(nu))
+		for k in 0 ..< nv {
+			sb, cb := math.sine_cosine(math.FULL_TURN * math.Turns(k) / math.Turns(nv))
+			rr := r_maj + f32(cb) * r_min * 1.15
+			zz := f32(sb) * r_min * 0.85
+			pts[i * nv + k] = Vec3{f32(ca) * rr, f32(sa) * rr, zz}
+		}
+	}
+	rings: [nu][]Vec3
+	for i in 0 ..< nu do rings[i] = pts[i * nv : (i + 1) * nv]
+	ring_mat :: proc(i, k: int) -> string {
+		_ = k
+		return "gold" if (i % 2) == 0 else "neon_cyan"
+	}
+	s_loft(&s, rings[:], ring_mat, true, false, false)
+
+	// 4 beveled outer turbine fins
+	for f in 0 ..< 4 {
+		sa, ca := math.sine_cosine(math.QUARTER_TURN * math.Turns(f) + math.Turns(0.125))
+		tx, ty := -f32(sa), f32(ca)
+		fpts: [8]Vec3
+		rads := [2]f32{r_maj + 0.45, r_maj + 1.55}
+		hts := [2]f32{0.55, 0.18}
+		hzs := [2]f32{0.36, 0.12}
+		for j in 0 ..< 2 {
+			r, ht, hz := rads[j], hts[j], hzs[j]
+			fpts[j * 4 + 0] = Vec3{f32(ca) * r + tx * ht, f32(sa) * r + ty * ht, hz}
+			fpts[j * 4 + 1] = Vec3{f32(ca) * r - tx * ht, f32(sa) * r - ty * ht, hz}
+			fpts[j * 4 + 2] = Vec3{f32(ca) * r - tx * ht, f32(sa) * r - ty * ht, -hz}
+			fpts[j * 4 + 3] = Vec3{f32(ca) * r + tx * ht, f32(sa) * r + ty * ht, -hz}
+		}
+		frings := [2][]Vec3{fpts[0:4], fpts[4:8]}
+		fin_mat :: proc(i, k: int) -> string { _ = i; _ = k; return "neon_orange" }
+		s_loft(&s, frings[:], fin_mat)
+	}
+	p_buf: [256]u8
+	p, _ := format.to_buffer(p_buf[:], "{}/boost_ring.obj", out_dir)
+	sculpt_export_obj(&s, p)
+}
+
+build_chalet :: proc(out_dir: string) {
+	s := sculpt_make("chalet")
+	defer sculpt_destroy(&s)
+	s_tube_box(&s, 0.0, -0.8, 1.0, 0.0, 7.6, 8.6, 7.4, 8.4, "granite", 0.14)
+	s_tube_box(&s, 0.0, 1.0, 4.6, 0.0, 7.0, 7.8, 7.2, 8.0, "wood", 0.12)
+	// Pitched overhanging gable roof + snow blanket
+	Roof_Layer :: struct { y_off, th, ov: f32, mat: string }
+	layers := [2]Roof_Layer{{0.0, 0.55, 1.3, "roof"}, {0.55, 0.48, 1.1, "snow"}}
+	for l in layers {
+		z0, z1 := -4.0 - l.ov, 4.0 + l.ov
+		w := 3.6 + l.ov
+		eave, peak := 4.35 + l.y_off, 8.45 + l.y_off
+		r0 := [6]Vec3{{-w, eave, z0}, {0, peak, z0}, {w, eave, z0}, {w, eave + l.th, z0}, {0, peak + l.th, z0}, {-w, eave + l.th, z0}}
+		r1 := [6]Vec3{{-w, eave, z1}, {0, peak, z1}, {w, eave, z1}, {w, eave + l.th, z1}, {0, peak + l.th, z1}, {-w, eave + l.th, z1}}
+		i0, i1: [6]int
+		for k in 0 ..< 6 { i0[k] = s_v(&s, r0[k]); i1[k] = s_v(&s, r1[k]) }
+		for k in 0 ..< 6 {
+			k1 := (k + 1) % 6
+			s_quad(&s, i0[k], i0[k1], i1[k1], i1[k], l.mat)
+		}
+		// End gables
+		s_tri(&s, i0[0], i0[1], i0[2], l.mat)
+		s_tri(&s, i1[2], i1[1], i1[0], l.mat)
+	}
+	s_tube_box(&s, 2.1, 5.2, 9.6, -1.6, 1.35, 1.35, 1.05, 1.05, "granite_hi", 0.22)
+	s_tube_box(&s, -1.7, 2.0, 3.6, 4.05, 1.45, 0.35, 1.45, 0.35, "warm_glow", 0.18)
+	s_tube_box(&s, 1.7, 2.0, 3.6, 4.05, 1.45, 0.35, 1.45, 0.35, "warm_glow", 0.18)
+	s_tube_box(&s, 0.0, 5.4, 6.8, 4.05, 1.75, 0.35, 1.45, 0.35, "warm_glow", 0.18)
+	p_buf: [256]u8
+	p, _ := format.to_buffer(p_buf[:], "{}/chalet.obj", out_dir)
+	sculpt_export_obj(&s, p)
+}
+
+build_lift_cabin :: proc(out_dir: string) {
+	s := sculpt_make("lift_cabin")
+	defer sculpt_destroy(&s)
+	Prof :: struct { y, rx, rz: f32 }
+	prof := [8]Prof{
+		{0.00, 0.72, 0.95}, {0.25, 1.18, 1.52}, {1.05, 1.32, 1.70}, {1.20, 1.30, 1.66},
+		{2.25, 1.24, 1.58}, {2.45, 1.18, 1.48}, {2.85, 0.78, 1.02}, {3.00, 0.28, 0.36},
+	}
+	n :: 12
+	pts: [8 * n]Vec3
+	for i in 0 ..< 8 {
+		for k in 0 ..< n {
+			sk, ck := math.sine_cosine(math.FULL_TURN * math.Turns(k) / math.Turns(n))
+			pts[i * n + k] = Vec3{prof[i].rx * f32(ck), prof[i].y, prof[i].rz * f32(sk)}
+		}
+	}
+	rings: [8][]Vec3
+	for i in 0 ..< 8 do rings[i] = pts[i * n : (i + 1) * n]
+	cab_mat :: proc(i, k: int) -> string {
+		_ = k
+		switch i {
+		case 0, 1, 4: return "cabin_red"
+		case 2, 3:    return "glass"
+		case 5:       return "snow"
+		case:         return "steel"
+		}
+	}
+	s_loft(&s, rings[:], cab_mat)
+	// Curved hanger arm
+	apts: [6 * 8]Vec3
+	for j in 0 ..< 6 {
+		t := f32(j) / 5.0
+		st, _ := math.sine_cosine(math.HALF_TURN * math.Turns(t))
+		y := 2.95 + t * 2.15
+		x := f32(st) * 0.48
+		r := 0.14 * (1.1 - 0.25 * t)
+		for k in 0 ..< 8 {
+			sk, ck := math.sine_cosine(math.FULL_TURN * math.Turns(k) / math.Turns(8))
+			apts[j * 8 + k] = Vec3{x + r * f32(ck), y, r * f32(sk)}
+		}
+	}
+	arings: [6][]Vec3
+	for j in 0 ..< 6 do arings[j] = apts[j * 8 : (j + 1) * 8]
+	arm_mat :: proc(i, k: int) -> string { _ = i; _ = k; return "steel" }
+	s_loft(&s, arings[:], arm_mat)
+	p_buf: [256]u8
+	p, _ := format.to_buffer(p_buf[:], "{}/lift_cabin.obj", out_dir)
+	sculpt_export_obj(&s, p)
+}
+
+build_pine :: proc(out_dir: string) {
+	s := sculpt_make("pine")
+	defer sculpt_destroy(&s)
+	// Tapered trunk
+	tpts: [3 * 8]Vec3
+	ty := [3]f32{0.0, 2.1, 6.2}
+	tr := [3]f32{0.34, 0.22, 0.08}
+	for j in 0 ..< 3 {
+		for k in 0 ..< 8 {
+			sk, ck := math.sine_cosine(math.FULL_TURN * math.Turns(k) / math.Turns(8))
+			tpts[j * 8 + k] = Vec3{tr[j] * f32(ck), ty[j], tr[j] * f32(sk)}
+		}
+	}
+	trings := [3][]Vec3{tpts[0:8], tpts[8:16], tpts[16:24]}
+	wood_mat :: proc(i, k: int) -> string { _ = i; _ = k; return "wood" }
+	s_loft(&s, trings[:], wood_mat)
+
+	// 4 scalloped drooping conifer tiers with snow-dusted tips
+	Tier :: struct { y0, y1, r, ph: f32 }
+	tiers := [4]Tier{
+		{1.45, 3.85, 2.25, 0.05},
+		{3.05, 5.40, 1.78, 0.18},
+		{4.55, 6.75, 1.30, 0.33},
+		{5.90, 7.85, 0.80, 0.50},
+	}
+	n :: 12
+	for idx in 0 ..< 4 {
+		t := tiers[idx]
+		ym := t.y0 + (t.y1 - t.y0) * 0.38
+		ys := [4]f32{t.y0 - 0.18, t.y0, ym, t.y1}
+		rs := [4]f32{t.r * 0.72, t.r, t.r * 0.62, 0.06}
+		dr := [4]f32{0.0, 0.26, 0.10, 0.0}
+		fpts: [4 * n]Vec3
+		for j in 0 ..< 4 {
+			for k in 0 ..< n {
+				sa, ca := math.sine_cosine(math.FULL_TURN * math.Turns(k) / math.Turns(n) + math.Turns(t.ph))
+				sc := 1.0 + (f32(0.20) if (k % 2) == 0 else f32(-0.14)) * (f32(1.0) if (j == 1 || j == 2) else f32(0.2))
+				dy := -dr[j] * (f32(1.0) if (k % 2) == 0 else f32(0.2))
+				fpts[j * n + k] = Vec3{rs[j] * sc * f32(ca), ys[j] + dy, rs[j] * sc * f32(sa)}
+			}
+		}
+		frings := [4][]Vec3{fpts[0:n], fpts[n : 2 * n], fpts[2 * n : 3 * n], fpts[3 * n : 4 * n]}
+		if idx == 3 {
+			top_mat :: proc(i, k: int) -> string { _ = k; return "snow" if i >= 2 else "pine" }
+			s_loft(&s, frings[:], top_mat)
+		} else {
+			tier_mat :: proc(i, k: int) -> string { return "snow" if (i >= 2 && (k % 2) == 0) else "pine" }
+			s_loft(&s, frings[:], tier_mat)
+		}
+	}
+	p_buf: [256]u8
+	p, _ := format.to_buffer(p_buf[:], "{}/pine.obj", out_dir)
+	sculpt_export_obj(&s, p)
+}
+
+main :: proc() -> int {
+	push_context(allocator = os.heap_allocator()) {
+		out_dir := "assets/models"
+		args, err := os.command_line_arguments(context.allocator)
+		if err == .None && len(args) > 1 do out_dir = args[1]
+		_ = os.make_directory_all(out_dir)
+		build_rock_arch(out_dir)
+		build_festival_arch(out_dir)
+		build_boost_ring(out_dir)
+		build_chalet(out_dir)
+		build_lift_cabin(out_dir)
+		build_pine(out_dir)
+		format.println("All sculpted .obj world assets generated in pure Formula.")
+	}
+	return 0
+}

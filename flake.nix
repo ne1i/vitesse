@@ -35,6 +35,7 @@
         ./build.fm
         ./src
         ./tests
+        ./tools/gen_assets.fm
         ./icon.svg
         ./rider_model.h
         ./assets
@@ -203,6 +204,7 @@
         formula check src/raylib
         formula check src/game
         formula check tests
+        formula check tools/gen_assets.fm
         touch $out
       '';
 
