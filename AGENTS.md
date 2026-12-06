@@ -11,3 +11,23 @@
 - Tests : `make test` (format des niveaux, `tests/level_test.c`). Captures headless : `VITESSE_SHOT` (course auto, écrit dans le dossier courant), `VITESSE_RIDERSHOT=<dossier>` (personnage), `VITESSE_EDITORSHOT=<dossier>` (éditeur, Xvfb en 1920x1080), `VITESSE_LEVEL=<fichier.vniv>` (course sur un niveau joueur).
 - Le modèle du rider est généré par `tools/rider_blender.py` (Blender sur la machine `ssh home`) : il produit `rider_model.h` et `assets/rider_atlas.png`. Ne pas éditer ces fichiers à la main.
 - Répondre en français.
+
+## Changelog
+
+- `CHANGELOG.md` suit [Keep a Changelog 1.1.0](https://keepachangelog.com/fr/1.1.0/) et le versionnement sémantique.
+- Ne modifiez pas `CHANGELOG.md` à la main. Écrivez chaque changement visible par l'utilisateur dans un fragment de `changelog.d/`, dans le même commit. Voir [changelog.d/README.md](changelog.d/README.md).
+- Un changement invisible pour l'utilisateur n'a pas de fragment.
+
+## Roadmap
+
+- `ROADMAP.md` liste le travail prévu du projet dans l'ordre `## Now`, `## Next`, `## Later` et, en option, `## Maybe`, sans dates.
+- Chaque entrée commence par un résumé court en gras, suivi d'une ou deux phrases sur l'effet pour l'utilisateur.
+- Supprimez une entrée dans le même commit que son fragment de changelog quand le travail est terminé.
+
+## Intent
+
+Ce projet suit <https://srcmd.org> dans le dossier `src/md`. Lisez [src/md/README.md](src/md/README.md) en premier.
+
+- Modifiez l'intention avant le code et les tests. Un changement de conception met à jour son fichier d'intention dans le même commit.
+- L'index `## File Index` de `src/md/README.md` liste chaque autre fichier du dossier.
+- Les plans en cours vont dans `tmp/`, ignoré par git.
