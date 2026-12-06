@@ -673,57 +673,94 @@ build_rider_atlas :: proc(path: string) {
 						// Yellow pants waistband
 						r, g, b = 0.94, 0.84, 0.12
 					} else if lv < 0.18 {
-						// Studded brown leather belt + silver front buckle
-						r, g, b = 0.34, 0.20, 0.10
-						stud := math.sin(lu * 60.0)
-						if stud > 0.55 {
-							r, g, b = 0.46, 0.30, 0.16
-						}
-						if abs32(lu - 0.50) < 0.055 && lv > 0.115 && lv < 0.165 {
-							r, g, b = 0.78, 0.82, 0.86
-						}
-					} else if lv < 0.29 {
-						// Classic sagging light-blue & white striped boxers peeking above belt!
-						stripe := math.sin(lu * 54.0)
-						if stripe > 0.25 {
-							r, g, b = 0.92, 0.95, 0.98
-						} else {
-							r, g, b = 0.32, 0.62, 0.92
-						}
-						if lv > 0.255 {
-							// Elastic waistband hem with dashed stitching
-							r, g, b = 0.88, 0.93, 0.98
-							if math.sin(lu * 95.0) > 0.3 {
-								r, g, b = 0.20, 0.42, 0.72
+						// Studded brown leather belt + stitched edges + beveled silver front buckle
+						r, g, b = 0.30, 0.16, 0.08
+						if lv < 0.115 || lv > 0.165 {
+							// Darker leather beveled edge & stitching
+							r, g, b = 0.18, 0.09, 0.04
+							if math.sin(lu * 110.0) > 0.35 {
+								r, g, b = 0.56, 0.38, 0.20
 							}
 						}
+						stud := math.sin(lu * 64.0)
+						if stud > 0.62 && lv > 0.12 && lv < 0.16 {
+							r, g, b = 0.52, 0.35, 0.18
+						}
+						if abs32(lu - 0.50) < 0.062 && lv > 0.108 && lv < 0.172 {
+							// Brushed metallic buckle frame with inner prong slot
+							r, g, b = 0.84, 0.88, 0.92
+							if abs32(lu - 0.50) < 0.040 && lv > 0.122 && lv < 0.158 {
+								r, g, b = 0.24, 0.14, 0.07
+							}
+							if abs32(lu - 0.50) < 0.008 {
+								r, g, b = 0.72, 0.76, 0.82
+							}
+						}
+					} else if lv < 0.29 {
+						// Classic sagging light-blue & white vertical striped boxers peeking above belt!
+						stripe := math.sin(lu * 68.0)
+						shade := 0.92 + 0.08 * math.sin(lu * 24.0)
+						if stripe > 0.20 {
+							r, g, b = 0.94 * shade, 0.96 * shade, 0.99 * shade
+						} else {
+							r, g, b = 0.26 * shade, 0.58 * shade, 0.92 * shade
+						}
+						if lv > 0.250 {
+							// Crisp white elastic waistband with dashed navy stitching & subtle shadow under tank
+							r, g, b = 0.90, 0.94, 0.99
+							if math.sin(lu * 110.0) > 0.25 && lv > 0.262 && lv < 0.278 {
+								r, g, b = 0.18, 0.38, 0.68
+							}
+						}
+						if lv < 0.20 {
+							// Contact AO right above leather belt
+							r *= 0.78; g *= 0.78; b *= 0.82
+						}
 					} else {
-						// Crisp vertical-ribbed white tank top with scoop neckline & shoulder straps!
-						rib := math.sin(f32(x) * 1.45) * 0.025
+						// Crisp vertical-ribbed white tank top with deep rib shading, hem shadow & pectoral contour!
+						rib := math.sin(f32(x) * 1.65) * 0.045
+						// Subtle vertical cloth drape folds across abdomen/ribs
+						fold := math.sin(lu * 28.0 + lv * 4.0) * 0.032
 						front_dist := abs32(lu - 0.50)
-						// V/scoop front neck cutout & side armhole cutouts showing bare yellow shoulders
-						scoop_y := 0.78 + front_dist * 0.95
+						scoop_y := 0.77 + front_dist * 0.95
 						back_dist := min32(lu, 1.0 - lu)
-						back_y := 0.84 + back_dist * 0.50
+						back_y := 0.83 + back_dist * 0.50
 						side_dist := abs32(front_dist - 0.25)
-						armhole := side_dist < 0.085 && lv > 0.68
+						armhole := side_dist < 0.088 && lv > 0.66
 						in_tank := lv < 0.90 && lv < scoop_y && lv < back_y && !armhole
-						// Keep two crisp white shoulder straps over traps
 						strap := abs32(front_dist - 0.145) < 0.045 && lv < 0.94
 						if in_tank || strap {
-							r = 0.95 + rib
-							g = 0.96 + rib
-							b = 0.98 + rib
+							// Slight cool shading toward bottom hem + crisp stitched collar trim
+							hem_ao := smooth32(0.28, 0.35, lv) * 0.12 + 0.88
+							r = (0.95 + rib + fold) * hem_ao
+							g = (0.96 + rib + fold) * hem_ao
+							b = (0.99 + rib + fold) * hem_ao
+							// Subtle dark seam trim along scoop edge & bottom hem
+							if lv < 0.315 || (abs32(lv - scoop_y) < 0.018 && lv < 0.89) {
+								r *= 0.84; g *= 0.85; b *= 0.88
+							}
+						} else {
+							// Subtle collarbone / trap / chest skin shading
+							ao := 0.90 + 0.10 * smooth32(0.75, 0.95, lv)
+							r = 0.92 * ao; g = 0.81 * ao; b = 0.13 * ao
 						}
 					}
 				} else if u < 0.50 {
-					// Iconic baggy yellow snow pants with bold black-outlined emerald-green diamonds!
+					// Iconic baggy yellow snow pants with bold black-outlined emerald diamonds + cloth folds & seams!
 					lu := (u - 0.25) / 0.25
 					lv := v / 0.50
-					// Vibrant sunflower yellow base with subtle cloth weave
-					weave := math.sin(f32(x + y) * 0.9) * 0.012
-					r, g, b = 0.95 + weave, 0.85 + weave, 0.13 + weave
-					// Staggered diamond pattern grid
+					// Rich diagonal fabric twill + sculpted vertical baggy drape folds + knee crease AO
+					weave := math.sin(f32(x + y) * 1.05) * 0.018
+					drape := math.sin(lu * 25.0 + math.sin(lv * 10.0) * 0.8) * 0.055
+					knee_crease := 1.0 - 0.14 * (1.0 - smooth32(0.0, 0.09, abs32(lv - 0.45)))
+					r = (0.95 + weave + drape) * knee_crease
+					g = (0.84 + weave + drape) * knee_crease
+					b = (0.12 + weave * 0.5) * knee_crease
+					// Side-seam dark stitch line down outer leg (lu near 0.25 & 0.75)
+					if abs32(lu - 0.25) < 0.012 || abs32(lu - 0.75) < 0.012 {
+						r *= 0.74; g *= 0.74; b *= 0.76
+					}
+					// Staggered diamond pattern grid with crisp black outline & emerald shading
 					gx := lu * 4.0
 					gy := lv * 6.0
 					row_i := int(math.floor(gy))
@@ -731,20 +768,22 @@ build_rider_atlas :: proc(path: string) {
 					fx := (gx - math.floor(gx)) - 0.5
 					fy := (gy - math.floor(gy)) - 0.5
 					manh := abs32(fx) * 1.15 + abs32(fy) * 1.05
-					// Crisp dark outline + emerald green fill
 					if manh < 0.34 {
-						r, g, b = 0.08, 0.10, 0.09
+						r, g, b = 0.06, 0.08, 0.07
 						if manh < 0.25 {
-							r, g, b = 0.10, 0.68, 0.30
-							// Inner highlight center
+							sh := 0.85 + 0.18 * (0.25 - manh) / 0.25 + drape * 0.5
+							r, g, b = 0.08 * sh, 0.68 * sh, 0.28 * sh
 							if manh < 0.11 {
-								r, g, b = 0.18, 0.82, 0.38
+								r, g, b = 0.20, 0.86, 0.40
 							}
 						}
 					}
-					// Subtle dark cuff trim at very bottom (lv < 0.05)
-					if lv < 0.05 {
-						r, g, b = 0.12, 0.14, 0.12
+					// Dark cuff inner lip & stitched hem
+					if lv < 0.065 {
+						r, g, b = 0.10, 0.12, 0.10
+						if lv > 0.048 && math.sin(lu * 90.0) > 0.2 {
+							r, g, b = 0.86, 0.76, 0.16
+						}
 					}
 				} else if u < 0.75 {
 					if v < 0.25 {
@@ -819,25 +858,34 @@ build_rider_atlas :: proc(path: string) {
 							}
 						}
 					} else {
-						// Red-and-white skate sneakers (white sole, red canvas upper, white toe/laces!)
+						// Red-and-white skate sneakers: white sole, black foxing stripe, red canvas, white toe cap & crisscross laces!
 						lu := (u - 0.75) / 0.25
 						lv := (v - 0.25) / 0.25
 						if lv < 0.26 {
-							// Crisp white rubber skate sole + dark foxing stripe
-							r, g, b = 0.95, 0.96, 0.98
-							if lv > 0.18 && lv < 0.23 {
-								r, g, b = 0.14, 0.14, 0.18
+							// Crisp white vulcanized rubber sole + dark foxing stripe
+							r, g, b = 0.96, 0.96, 0.98
+							if lv > 0.17 && lv < 0.23 {
+								r, g, b = 0.10, 0.11, 0.15
 							}
 						} else {
-							// Bold cherry-red canvas sneaker + white toe stripe & laces
-							r, g, b = 0.86, 0.16, 0.16
-							if abs32(lu - 0.50) < 0.14 && lv > 0.52 && lv < 0.88 {
-								if math.sin(lv * 55.0) > 0.15 {
-									r, g, b = 0.96, 0.96, 0.98
+							// Bold cherry-red skate canvas with side-panel stitching & white rubber toe cap
+							canvas := math.sin(f32(x) * 1.2) * 0.018
+							r, g, b = 0.86 + canvas, 0.14 + canvas, 0.15 + canvas
+							// White rubber toe bumper at front (lu near 0.0 or 1.0 in limb UV, and lv 0.26..0.44)
+							front_toe := min32(lu, 1.0 - lu)
+							if front_toe < 0.17 && lv < 0.45 {
+								r, g, b = 0.95, 0.96, 0.98
+							}
+							// White skate laces & metallic eyelets along instep (front_toe < 0.14, lv 0.48..0.88)
+							if front_toe < 0.15 && lv > 0.46 && lv < 0.90 {
+								r, g, b = 0.16, 0.10, 0.12
+								if math.sin(lv * 62.0) > 0.05 {
+									r, g, b = 0.97, 0.97, 0.99
 								}
 							}
+							// Crisp white padded ankle collar
 							if lv > 0.86 {
-								r, g, b = 0.94, 0.95, 0.97
+								r, g, b = 0.95, 0.96, 0.98
 							}
 						}
 					}
@@ -1082,34 +1130,45 @@ build_rider_skinned :: proc(out_dir: string) {
 	defer collections.destroy(&m.verts)
 	defer collections.destroy(&m.tris)
 
-	// 1. CONTINUOUS WELDED PELVIS -> BELT -> STRIPED BOXERS -> RIBBED WHITE TANK -> NECK (zero seams, zero UV bleed!)
-	torso_rings := [19]Ring_Spec{
-		// Baggy yellow & diamond pants seat
-		{Vec3{0.00, 0.77, 0.0}, 0.095, 0.145, 0.26, 0.49, 0.48, 0, 0, 1.00},
-		{Vec3{0.00, 0.84, 0.0}, 0.130, 0.192, 0.26, 0.49, 0.46, 0, 0, 1.00},
-		{Vec3{0.00, 0.91, 0.0}, 0.138, 0.200, 0.26, 0.49, 0.44, 0, 1, 0.92},
-		// UV tile break (pants -> belt/torso) at exact same seam ring -> zero cross-tile UV bleed!
-		{Vec3{0.00, 0.91, 0.0}, 0.138, 0.200, 0.00, 0.25, 0.02, 0, 1, 0.92},
-		// Studded brown belt -> sagging light-blue striped boxers -> ribbed white tank top!
-		{Vec3{0.00, 0.95, 0.0}, 0.136, 0.190, 0.00, 0.25, 0.06, 0, 1, 0.80},
-		{Vec3{0.00, 0.99, 0.0}, 0.130, 0.180, 0.00, 0.25, 0.11, 0, 1, 0.60},
-		{Vec3{0.00, 1.04, 0.0}, 0.128, 0.176, 0.00, 0.25, 0.16, 0, 1, 0.35},
-		{Vec3{0.00, 1.10, 0.0}, 0.132, 0.180, 0.00, 0.25, 0.21, 1, 2, 0.82},
-		{Vec3{0.01, 1.18, 0.0}, 0.140, 0.192, 0.00, 0.25, 0.28, 1, 2, 0.50},
-		{Vec3{0.01, 1.26, 0.0}, 0.148, 0.206, 0.00, 0.25, 0.34, 1, 2, 0.18},
-		{Vec3{0.01, 1.34, 0.0}, 0.146, 0.212, 0.00, 0.25, 0.40, 2, 2, 1.00},
-		{Vec3{0.00, 1.40, 0.0}, 0.122, 0.196, 0.00, 0.25, 0.44, 2, 3, 0.88},
-		{Vec3{0.00, 1.45, 0.0}, 0.088, 0.116, 0.00, 0.25, 0.48, 2, 3, 0.48},
-		// UV tile break (skin -> knitted scarf collar)
-		{Vec3{0.00, 1.45, 0.0}, 0.088, 0.116, 0.77, 0.98, 0.52, 2, 3, 0.48},
-		{Vec3{0.00, 1.482, 0.0}, 0.091, 0.098, 0.77, 0.98, 0.62, 3, 3, 1.00},
-		{Vec3{0.00, 1.515, 0.0}, 0.082, 0.087, 0.77, 0.98, 0.72, 3, 4, 0.75},
-		// UV tile break (scarf collar -> bare yellow neck)
-		{Vec3{0.00, 1.515, 0.0}, 0.064, 0.066, 0.80, 0.84, 0.05, 3, 4, 0.75},
-		{Vec3{0.00, 1.545, 0.0}, 0.062, 0.064, 0.80, 0.84, 0.05, 3, 4, 0.35},
-		{Vec3{0.00, 1.578, 0.0}, 0.056, 0.058, 0.80, 0.84, 0.05, 4, 4, 1.00},
+	// 1. CONTINUOUS SCULPTED PELVIS -> 3D BELT & BUCKLE -> BOXER STEP -> RIBBED TANK -> NECK
+	torso_rings := [21]Ring_Spec{
+		// Baggy yellow & diamond pants seat with sculpted glute volume
+		{Vec3{-0.006, 0.77, 0.0}, 0.095, 0.145, 0.26, 0.49, 0.48, 0, 0, 1.00},
+		{Vec3{-0.010, 0.84, 0.0}, 0.136, 0.198, 0.26, 0.49, 0.46, 0, 0, 1.00},
+		{Vec3{-0.005, 0.905, 0.0}, 0.142, 0.204, 0.26, 0.49, 0.44, 0, 1, 0.92},
+		// UV tile break -> raised 3D leather belt band!
+		{Vec3{-0.005, 0.908, 0.0}, 0.144, 0.206, 0.00, 0.25, 0.05, 0, 1, 0.90},
+		{Vec3{-0.002, 0.935, 0.0}, 0.147, 0.208, 0.00, 0.25, 0.072, 0, 1, 0.82},
+		{Vec3{ 0.000, 0.960, 0.0}, 0.144, 0.203, 0.00, 0.25, 0.092, 0, 1, 0.74},
+		// Recessed sagging striped boxer waistband lip above belt
+		{Vec3{ 0.000, 0.975, 0.0}, 0.131, 0.184, 0.00, 0.25, 0.105, 0, 1, 0.64},
+		{Vec3{ 0.000, 1.020, 0.0}, 0.132, 0.184, 0.00, 0.25, 0.140, 0, 1, 0.44},
+		// Raised 3D ribbed white tank top hem draping slightly over boxers!
+		{Vec3{ 0.004, 1.032, 0.0}, 0.138, 0.190, 0.00, 0.25, 0.155, 0, 1, 0.36},
+		{Vec3{ 0.006, 1.100, 0.0}, 0.134, 0.184, 0.00, 0.25, 0.215, 1, 2, 0.82},
+		{Vec3{ 0.012, 1.185, 0.0}, 0.144, 0.198, 0.00, 0.25, 0.285, 1, 2, 0.50},
+		{Vec3{ 0.018, 1.270, 0.0}, 0.156, 0.214, 0.00, 0.25, 0.345, 1, 2, 0.18},
+		{Vec3{ 0.014, 1.345, 0.0}, 0.150, 0.218, 0.00, 0.25, 0.400, 2, 2, 1.00},
+		{Vec3{ 0.004, 1.405, 0.0}, 0.122, 0.196, 0.00, 0.25, 0.445, 2, 3, 0.88},
+		{Vec3{ 0.000, 1.450, 0.0}, 0.088, 0.116, 0.00, 0.25, 0.480, 2, 3, 0.48},
+		// UV tile break -> sculpted crimson & gold knitted scarf collar wrap
+		{Vec3{ 0.000, 1.450, 0.0}, 0.094, 0.112, 0.77, 0.98, 0.52, 2, 3, 0.48},
+		{Vec3{ 0.000, 1.482, 0.0}, 0.098, 0.105, 0.77, 0.98, 0.62, 3, 3, 1.00},
+		{Vec3{ 0.000, 1.515, 0.0}, 0.088, 0.093, 0.77, 0.98, 0.72, 3, 4, 0.75},
+		// UV tile break -> bare golden-yellow neck entering sculpted jaw
+		{Vec3{ 0.000, 1.515, 0.0}, 0.064, 0.066, 0.80, 0.84, 0.05, 3, 4, 0.75},
+		{Vec3{ 0.000, 1.545, 0.0}, 0.062, 0.064, 0.80, 0.84, 0.05, 3, 4, 0.35},
+		{Vec3{ 0.000, 1.578, 0.0}, 0.056, 0.058, 0.80, 0.84, 0.05, 4, 4, 1.00},
 	}
 	sm_loft_vertical(&m, torso_rings[:], 18, true, true)
+
+	// Sculpted 3D metallic belt buckle right on front of belt (+X, weighted Pelvis/Spine)
+	buckle := [3]Ring_Spec{
+		{Vec3{0.146, 0.916, 0.0}, 0.014, 0.044, 0.120, 0.130, 0.068, 0, 1, 0.84},
+		{Vec3{0.152, 0.938, 0.0}, 0.016, 0.046, 0.120, 0.130, 0.072, 0, 1, 0.84},
+		{Vec3{0.146, 0.960, 0.0}, 0.014, 0.044, 0.120, 0.130, 0.076, 0, 1, 0.84},
+	}
+	sm_loft_vertical(&m, buckle[:], 8, true, true)
 
 	// 2. CONTINUOUS WELDED BAGGY FLARED YELLOW/DIAMOND PANTS + RED/WHITE SKATE SNEAKERS!
 	for side in 0 ..< 2 {
@@ -1124,28 +1183,30 @@ build_rider_skinned :: proc(out_dir: string) {
 		d_sh := geometry.vec3_normalize(geometry.vec3_sub(p_ank, p_knee))
 		d_kn := geometry.vec3_normalize(geometry.vec3_add(d_th, d_sh))
 
-		leg_nodes := [17]Limb_Node{
+		leg_nodes := [19]Limb_Node{
 			// Baggy hip smoothly blended into Pelvis (bone 0) -> zero hip seam!
-			{Vec3{0.00, 0.91, 0.095 * zs}, d_th, 0.098, 0.102, 0.0, 0.26, 0.49, 0.47, 0, b_th, 0.82},
-			{geometry.vec3_lerp(p_hip, p_knee, 0.08), d_th, 0.116, 0.114, 0.0, 0.26, 0.49, 0.43, 0, b_th, 0.45},
-			{geometry.vec3_lerp(p_hip, p_knee, 0.24), d_th, 0.122, 0.118, 0.0, 0.26, 0.49, 0.38, 0, b_th, 0.12},
-			{geometry.vec3_lerp(p_hip, p_knee, 0.50), d_th, 0.114, 0.110, 0.0, 0.26, 0.49, 0.32, b_th, b_sh, 0.96},
-			{geometry.vec3_lerp(p_hip, p_knee, 0.76), d_th, 0.104, 0.102, 0.0, 0.26, 0.49, 0.27, b_th, b_sh, 0.85},
-			// Dense smooth knee joint (5 rings for clean 100-deg DQS bend!)
-			{geometry.vec3_lerp(p_hip, p_knee, 0.90), d_kn, 0.102, 0.100, 0.012, 0.26, 0.49, 0.24, b_th, b_sh, 0.68},
-			{p_knee,                                  d_kn, 0.103, 0.101, 0.016, 0.26, 0.49, 0.22, b_th, b_sh, 0.50},
-			{geometry.vec3_lerp(p_knee, p_ank, 0.12), d_kn, 0.101, 0.099, 0.010, 0.26, 0.49, 0.19, b_th, b_sh, 0.28},
-			{geometry.vec3_lerp(p_knee, p_ank, 0.34), d_sh, 0.102, 0.100, 0.0,   0.26, 0.49, 0.14, b_th, b_sh, 0.08},
-			// Iconic flared baggy street-pants cuff draping over skate sneakers!
-			{geometry.vec3_lerp(p_knee, p_ank, 0.64), d_sh, 0.114, 0.110, 0.008, 0.26, 0.49, 0.08, b_sh, b_ft, 0.94},
-			{geometry.vec3_lerp(p_knee, p_ank, 0.84), d_sh, 0.120, 0.114, 0.014, 0.26, 0.49, 0.02, b_sh, b_ft, 0.72},
-			// Under-cuff tuck (same pant UV) -> UV tile break to red/white sneaker with ZERO bleed!
+			{Vec3{0.00, 0.91, 0.095 * zs}, d_th, 0.100, 0.104, 0.0, 0.26, 0.49, 0.47, 0, b_th, 0.82},
+			{geometry.vec3_lerp(p_hip, p_knee, 0.10), d_th, 0.122, 0.120, 0.0, 0.26, 0.49, 0.43, 0, b_th, 0.45},
+			{geometry.vec3_lerp(p_hip, p_knee, 0.28), d_th, 0.128, 0.124, 0.006, 0.26, 0.49, 0.38, 0, b_th, 0.12},
+			{geometry.vec3_lerp(p_hip, p_knee, 0.54), d_th, 0.118, 0.114, 0.0, 0.26, 0.49, 0.32, b_th, b_sh, 0.96},
+			// Sculpted baggy fabric gather right above knee!
+			{geometry.vec3_lerp(p_hip, p_knee, 0.76), d_th, 0.116, 0.112, 0.012, 0.26, 0.49, 0.27, b_th, b_sh, 0.85},
+			{geometry.vec3_lerp(p_hip, p_knee, 0.90), d_kn, 0.102, 0.100, 0.014, 0.26, 0.49, 0.24, b_th, b_sh, 0.68},
+			{p_knee,                                  d_kn, 0.108, 0.105, 0.020, 0.26, 0.49, 0.22, b_th, b_sh, 0.50},
+			{geometry.vec3_lerp(p_knee, p_ank, 0.12), d_kn, 0.100, 0.098, 0.010, 0.26, 0.49, 0.19, b_th, b_sh, 0.28},
+			{geometry.vec3_lerp(p_knee, p_ank, 0.34), d_sh, 0.104, 0.101, 0.0,   0.26, 0.49, 0.14, b_th, b_sh, 0.08},
+			// Dramatic flared baggy bell-bottom street-pants cuff draping over skate sneakers!
+			{geometry.vec3_lerp(p_knee, p_ank, 0.60), d_sh, 0.118, 0.114, 0.010, 0.26, 0.49, 0.09, b_sh, b_ft, 0.94},
+			{geometry.vec3_lerp(p_knee, p_ank, 0.80), d_sh, 0.132, 0.124, 0.020, 0.26, 0.49, 0.04, b_sh, b_ft, 0.76},
+			{geometry.vec3_lerp(p_knee, p_ank, 0.88), d_sh, 0.128, 0.120, 0.018, 0.26, 0.49, 0.015, b_sh, b_ft, 0.68},
+			// Under-cuff tuck (same pant UV) -> UV tile break to sculpted skate sneaker with padded tongue & white toe bumper!
 			{Vec3{0.005, 0.178, 0.248 * zs}, Vec3{0, -1, 0}, 0.072, 0.068, 0.012, 0.26, 0.49, 0.01, b_sh, b_ft, 0.45},
-			{Vec3{0.005, 0.175, 0.248 * zs}, Vec3{0, -1, 0}, 0.072, 0.068, 0.012, 0.76, 0.99, 0.46, b_sh, b_ft, 0.35},
-			{Vec3{0.012, 0.138, 0.250 * zs}, Vec3{0, -1, 0}, 0.078, 0.070, 0.032, 0.76, 0.99, 0.42, b_sh, b_ft, 0.10},
-			{Vec3{0.022, 0.102, 0.250 * zs}, Vec3{0, -1, 0}, 0.084, 0.072, 0.058, 0.76, 0.99, 0.36, b_ft, b_ft, 1.00},
-			{Vec3{0.026, 0.068, 0.250 * zs}, Vec3{0, -1, 0}, 0.087, 0.073, 0.064, 0.76, 0.99, 0.29, b_ft, b_ft, 1.00},
-			{Vec3{0.024, 0.052, 0.250 * zs}, Vec3{0, -1, 0}, 0.084, 0.070, 0.060, 0.76, 0.99, 0.26, b_ft, b_ft, 1.00},
+			{Vec3{0.005, 0.175, 0.248 * zs}, Vec3{0, -1, 0}, 0.072, 0.068, 0.012, 0.76, 0.99, 0.47, b_sh, b_ft, 0.35},
+			{Vec3{0.014, 0.142, 0.250 * zs}, Vec3{0, -1, 0}, 0.080, 0.072, 0.042, 0.76, 0.99, 0.42, b_sh, b_ft, 0.10},
+			{Vec3{0.024, 0.108, 0.250 * zs}, Vec3{0, -1, 0}, 0.086, 0.074, 0.066, 0.76, 0.99, 0.36, b_ft, b_ft, 1.00},
+			{Vec3{0.028, 0.082, 0.250 * zs}, Vec3{0, -1, 0}, 0.090, 0.076, 0.074, 0.76, 0.99, 0.31, b_ft, b_ft, 1.00},
+			{Vec3{0.028, 0.062, 0.250 * zs}, Vec3{0, -1, 0}, 0.091, 0.076, 0.072, 0.76, 0.99, 0.28, b_ft, b_ft, 1.00},
+			{Vec3{0.026, 0.052, 0.250 * zs}, Vec3{0, -1, 0}, 0.088, 0.073, 0.068, 0.76, 0.99, 0.26, b_ft, b_ft, 1.00},
 		}
 		sm_loft_limb(&m, leg_nodes[:], 14, true, true)
 	}
@@ -1164,48 +1225,62 @@ build_rider_skinned :: proc(out_dir: string) {
 		d_el := geometry.vec3_normalize(geometry.vec3_add(d_ua, d_fa))
 		p_tip := geometry.vec3_add(p_wr, geometry.vec3_scale(d_fa, 0.115))
 
-		// Smooth spherical deltoid blending cleanly into traps -> bicep -> elbow -> forearm -> sweatband -> fist
+		// Smooth sculpted deltoid -> muscular bicep -> elbow -> tapered forearm -> 3D raised sweatband -> sculpted hand + 3D thumb!
 		d_sh_in := geometry.vec3_normalize(Vec3{0.0, -0.25, 0.96 * zs})
-		arm_nodes := [16]Limb_Node{
+		arm_nodes := [18]Limb_Node{
 			{Vec3{0.00, 1.375, 0.135 * zs}, d_sh_in, 0.036, 0.036, 0.0, 0.76, 0.99, 0.03, 2, b_ua, 0.96},
-			{Vec3{0.00, 1.380, 0.172 * zs}, d_sh_in, 0.056, 0.054, 0.0, 0.76, 0.99, 0.04, 2, b_ua, 0.78},
-			{Vec3{0.00, 1.368, 0.202 * zs}, geometry.vec3_normalize(geometry.vec3_add(d_sh_in, d_ua)), 0.062, 0.060, 0.0, 0.76, 0.99, 0.06, 2, b_ua, 0.48},
-			{geometry.vec3_lerp(p_sh, p_el, 0.16), d_ua, 0.060, 0.058, 0.0, 0.76, 0.99, 0.08, 2, b_ua, 0.20},
-			{geometry.vec3_lerp(p_sh, p_el, 0.34), d_ua, 0.057, 0.055, 0.0, 0.76, 0.99, 0.10, 2, b_ua, 0.06},
-			{geometry.vec3_lerp(p_sh, p_el, 0.58), d_ua, 0.054, 0.052, 0.0, 0.76, 0.99, 0.12, b_ua, b_fa, 0.94},
-			{geometry.vec3_lerp(p_sh, p_el, 0.82), d_el, 0.051, 0.050, 0.0, 0.76, 0.99, 0.13, b_ua, b_fa, 0.72},
+			{Vec3{0.00, 1.382, 0.172 * zs}, d_sh_in, 0.058, 0.056, 0.0, 0.76, 0.99, 0.04, 2, b_ua, 0.78},
+			{Vec3{0.00, 1.368, 0.204 * zs}, geometry.vec3_normalize(geometry.vec3_add(d_sh_in, d_ua)), 0.065, 0.062, 0.0, 0.76, 0.99, 0.06, 2, b_ua, 0.48},
+			{geometry.vec3_lerp(p_sh, p_el, 0.18), d_ua, 0.061, 0.059, 0.006, 0.76, 0.99, 0.08, 2, b_ua, 0.20},
+			{geometry.vec3_lerp(p_sh, p_el, 0.42), d_ua, 0.060, 0.056, 0.008, 0.76, 0.99, 0.10, 2, b_ua, 0.06},
+			{geometry.vec3_lerp(p_sh, p_el, 0.66), d_ua, 0.053, 0.051, 0.0, 0.76, 0.99, 0.12, b_ua, b_fa, 0.94},
+			{geometry.vec3_lerp(p_sh, p_el, 0.84), d_el, 0.050, 0.049, 0.0, 0.76, 0.99, 0.13, b_ua, b_fa, 0.72},
 			// Smooth elbow joint
-			{p_el,                                 d_el, 0.050, 0.049, 0.0, 0.76, 0.99, 0.14, b_ua, b_fa, 0.50},
-			{geometry.vec3_lerp(p_el, p_wr, 0.20), d_el, 0.049, 0.048, 0.0, 0.76, 0.99, 0.15, b_ua, b_fa, 0.26},
-			{geometry.vec3_lerp(p_el, p_wr, 0.56), d_fa, 0.046, 0.045, 0.0, 0.76, 0.99, 0.16, b_ua, b_fa, 0.06},
-			// Iconic green & white athletic sweatband at wrist!
-			{geometry.vec3_lerp(p_el, p_wr, 0.78), d_fa, 0.052, 0.051, 0.0, 0.76, 0.99, 0.178, b_fa, b_hd, 0.85},
-			{geometry.vec3_lerp(p_el, p_wr, 0.96), d_fa, 0.052, 0.051, 0.0, 0.76, 0.99, 0.210, b_fa, b_hd, 0.40},
-			// Sculpted golden-yellow hand / fist
-			{geometry.vec3_lerp(p_wr, p_tip, 0.24), d_fa, 0.048, 0.042, 0.014, 0.76, 0.99, 0.225, b_hd, b_hd, 1.00},
-			{geometry.vec3_lerp(p_wr, p_tip, 0.60), d_fa, 0.046, 0.038, 0.012, 0.76, 0.99, 0.232, b_hd, b_hd, 1.00},
-			{geometry.vec3_lerp(p_wr, p_tip, 0.88), d_fa, 0.032, 0.026, 0.004, 0.76, 0.99, 0.238, b_hd, b_hd, 1.00},
-			{p_tip,                                 d_fa, 0.010, 0.008, 0.0,   0.76, 0.99, 0.242, b_hd, b_hd, 1.00},
+			{p_el,                                 d_el, 0.049, 0.048, 0.0, 0.76, 0.99, 0.14, b_ua, b_fa, 0.50},
+			{geometry.vec3_lerp(p_el, p_wr, 0.22), d_el, 0.052, 0.050, 0.005, 0.76, 0.99, 0.15, b_ua, b_fa, 0.26},
+			{geometry.vec3_lerp(p_el, p_wr, 0.62), d_fa, 0.044, 0.043, 0.0, 0.76, 0.99, 0.16, b_ua, b_fa, 0.06},
+			// Raised 3D terrycloth green/white athletic wrist sweatband!
+			{geometry.vec3_lerp(p_el, p_wr, 0.74), d_fa, 0.045, 0.044, 0.0, 0.76, 0.99, 0.168, b_fa, b_hd, 0.88},
+			{geometry.vec3_lerp(p_el, p_wr, 0.78), d_fa, 0.056, 0.055, 0.0, 0.76, 0.99, 0.180, b_fa, b_hd, 0.80},
+			{geometry.vec3_lerp(p_el, p_wr, 0.95), d_fa, 0.056, 0.055, 0.0, 0.76, 0.99, 0.208, b_fa, b_hd, 0.40},
+			{p_wr,                                 d_fa, 0.042, 0.040, 0.0, 0.76, 0.99, 0.218, b_fa, b_hd, 0.20},
+			// Sculpted hand palm -> knuckles -> curled fingers
+			{geometry.vec3_lerp(p_wr, p_tip, 0.30), d_fa, 0.050, 0.040, 0.018, 0.76, 0.99, 0.226, b_hd, b_hd, 1.00},
+			{geometry.vec3_lerp(p_wr, p_tip, 0.64), d_fa, 0.048, 0.036, 0.016, 0.76, 0.99, 0.233, b_hd, b_hd, 1.00},
+			{geometry.vec3_lerp(p_wr, p_tip, 0.88), d_fa, 0.034, 0.025, 0.008, 0.76, 0.99, 0.239, b_hd, b_hd, 1.00},
+			{p_tip,                                 d_fa, 0.012, 0.009, 0.0,   0.76, 0.99, 0.243, b_hd, b_hd, 1.00},
 		}
 		sm_loft_limb(&m, arm_nodes[:], 12, false, true)
+		// Sculpted separate 3D thumb projecting forward-inward on Hand bone!
+		th_base := geometry.vec3_add(geometry.vec3_lerp(p_wr, p_tip, 0.25), Vec3{0.036, 0.004, -0.010 * zs})
+		th_dir := geometry.vec3_normalize(geometry.vec3_add(geometry.vec3_scale(d_fa, 0.55), Vec3{0.78, 0.15, -0.25 * zs}))
+		th_mid := geometry.vec3_add(th_base, geometry.vec3_scale(th_dir, 0.036))
+		th_tip := geometry.vec3_add(th_base, geometry.vec3_scale(th_dir, 0.068))
+		thumb_nodes := [3]Limb_Node{
+			{th_base, th_dir, 0.019, 0.018, 0.0, 0.78, 0.86, 0.06, b_hd, b_hd, 1.00},
+			{th_mid,  th_dir, 0.017, 0.016, 0.0, 0.78, 0.86, 0.06, b_hd, b_hd, 1.00},
+			{th_tip,  th_dir, 0.011, 0.010, 0.0, 0.78, 0.86, 0.06, b_hd, b_hd, 1.00},
+		}
+		sm_loft_limb(&m, thumb_nodes[:], 8, false, true)
 	}
 
-	// 4. SCULPTED GOLDEN-YELLOW HEAD + SMIRK + BROWN BACK HAIR + COBALT SNAPBACK CAP + TOP BUTTON (bone 4)
-	head_rings := [12]Ring_Spec{
-		{Vec3{ 0.005, 1.525, 0.0}, 0.064, 0.062, 0.505, 0.620, 0.265, 3, 4, 0.25},
-		{Vec3{ 0.016, 1.568, 0.0}, 0.092, 0.084, 0.505, 0.620, 0.340, 4, 4, 1.00},
-		{Vec3{ 0.020, 1.618, 0.0}, 0.104, 0.094, 0.505, 0.620, 0.425, 4, 4, 1.00},
-		{Vec3{ 0.015, 1.662, 0.0}, 0.106, 0.096, 0.505, 0.620, 0.485, 4, 4, 1.00},
-		// Cobalt-blue snapback cap crown with emerald diamond front emblem!
-		{Vec3{ 0.008, 1.672, 0.0}, 0.114, 0.105, 0.505, 0.745, 0.065, 4, 4, 1.00},
-		{Vec3{ 0.005, 1.712, 0.0}, 0.116, 0.107, 0.505, 0.745, 0.125, 4, 4, 1.00},
-		{Vec3{ 0.000, 1.752, 0.0}, 0.104, 0.096, 0.505, 0.745, 0.175, 4, 4, 1.00},
-		{Vec3{-0.004, 1.785, 0.0}, 0.074, 0.068, 0.505, 0.745, 0.215, 4, 4, 1.00},
-		{Vec3{-0.006, 1.804, 0.0}, 0.032, 0.030, 0.505, 0.745, 0.235, 4, 4, 1.00},
-		// Snapback cap top button
-		{Vec3{-0.006, 1.808, 0.0}, 0.016, 0.016, 0.505, 0.745, 0.235, 4, 4, 1.00},
-		{Vec3{-0.006, 1.820, 0.0}, 0.018, 0.018, 0.505, 0.745, 0.238, 4, 4, 1.00},
-		{Vec3{-0.006, 1.826, 0.0}, 0.008, 0.008, 0.505, 0.745, 0.240, 4, 4, 1.00},
+	// 4. SCULPTED GOLDEN-YELLOW HEAD (JAW + CHIN + CHEEKBONES + BROW + HAIR TUFT + COBALT SNAPBACK CAP)
+	head_rings := [14]Ring_Spec{
+		{Vec3{ 0.008, 1.522, 0.0}, 0.062, 0.058, 0.505, 0.620, 0.265, 3, 4, 0.25},
+		{Vec3{ 0.024, 1.548, 0.0}, 0.086, 0.076, 0.505, 0.620, 0.305, 4, 4, 1.00},
+		{Vec3{ 0.022, 1.582, 0.0}, 0.098, 0.088, 0.505, 0.620, 0.365, 4, 4, 1.00},
+		{Vec3{ 0.020, 1.622, 0.0}, 0.106, 0.096, 0.505, 0.620, 0.430, 4, 4, 1.00},
+		{Vec3{ 0.018, 1.658, 0.0}, 0.108, 0.097, 0.505, 0.620, 0.485, 4, 4, 1.00},
+		// UV tile break -> raised cobalt-blue snapback cap rim + crown + top button!
+		{Vec3{ 0.008, 1.662, 0.0}, 0.116, 0.107, 0.505, 0.745, 0.055, 4, 4, 1.00},
+		{Vec3{ 0.006, 1.682, 0.0}, 0.119, 0.110, 0.505, 0.745, 0.085, 4, 4, 1.00},
+		{Vec3{ 0.004, 1.720, 0.0}, 0.118, 0.109, 0.505, 0.745, 0.135, 4, 4, 1.00},
+		{Vec3{-0.002, 1.758, 0.0}, 0.103, 0.095, 0.505, 0.745, 0.180, 4, 4, 1.00},
+		{Vec3{-0.005, 1.790, 0.0}, 0.072, 0.066, 0.505, 0.745, 0.218, 4, 4, 1.00},
+		{Vec3{-0.006, 1.806, 0.0}, 0.030, 0.028, 0.505, 0.745, 0.235, 4, 4, 1.00},
+		{Vec3{-0.006, 1.810, 0.0}, 0.017, 0.017, 0.505, 0.745, 0.236, 4, 4, 1.00},
+		{Vec3{-0.006, 1.822, 0.0}, 0.019, 0.019, 0.505, 0.745, 0.238, 4, 4, 1.00},
+		{Vec3{-0.006, 1.828, 0.0}, 0.008, 0.008, 0.505, 0.745, 0.240, 4, 4, 1.00},
 	}
 	sm_loft_vertical(&m, head_rings[:], 16, true, true)
 
@@ -1265,24 +1340,28 @@ build_rider_skinned :: proc(out_dir: string) {
 		sm_loft_vertical(&m, ear[:], 8, true, true)
 	}
 
-	// 5. HOT MAGENTA MIRRORED WRAP-AROUND SPEED SHADES + TEMPLE ARMS (bone 4, right under cap brim!)
-	g_cols :: 8
+	// 5. SCULPTED 3D TWIN-LENS WRAP-AROUND MAGENTA SPEED SHADES + NOSE BRIDGE + TEMPLE ARMS!
+	g_cols :: 10
 	g_rows :: 3
 	g_ids: [(g_rows + 1) * (g_cols + 1)]int
 	g_back: [(g_rows + 1) * (g_cols + 1)]int
 	for r in 0 ..= g_rows {
 		fv := f32(r) / f32(g_rows)
-		vy := lerp32(1.616, 1.664, fv)
-		bulge := math.sin(fv * f32(math.PI)) * 0.008
+		bulge := math.sin(fv * f32(math.PI)) * 0.009
 		for c in 0 ..= g_cols {
 			fu := f32(c) / f32(g_cols)
-			ang := lerp32(-0.84, 0.84, fu)
+			ang := lerp32(-0.88, 0.88, fu)
+			// Sporty wrap-around twin-lens silhouette: sleek nose-bridge arch in center & swept outer temples!
+			center_arch := max32(0.0, 1.0 - abs32(ang) / 0.26)
+			y_bot := 1.616 + 0.022 * center_arch * center_arch + 0.008 * abs32(ang)
+			y_top := 1.666 - 0.004 * abs32(ang)
+			vy := lerp32(y_bot, y_top, fv)
 			sa := math.sin(ang)
 			ca := math.cos(ang)
-			ox := 0.018 + ca * (0.118 + bulge)
-			oz := sa * (0.104 + bulge * 0.5)
-			ix := 0.018 + ca * 0.100
-			iz := sa * 0.092
+			ox := 0.020 + ca * (0.122 + bulge)
+			oz := sa * (0.106 + bulge * 0.5)
+			ix := 0.020 + ca * 0.102
+			iz := sa * 0.094
 			uu := lerp32(0.632, 0.742, fu)
 			vv := lerp32(0.262, 0.488, fv)
 			g_ids[r * (g_cols + 1) + c] = sm_add_v(&m, Vec3{ox, vy, oz}, uu, vv, 4, 4, 1.0)
@@ -1301,10 +1380,10 @@ build_rider_skinned :: proc(out_dir: string) {
 		top := g_rows * s
 		sm_quad(&m, g_ids[top + c], g_back[top + c], g_back[top + c + 1], g_ids[top + c + 1])
 	}
-	// Slim matte-black temple arms hugging above the ears
+	// Slim matte-black temple arms resting over the ears
 	strap_rings := [2]Ring_Spec{
-		{Vec3{0.010, 1.640, 0.0}, 0.110, 0.102, 0.628, 0.630, 0.258, 4, 4, 1.0},
-		{Vec3{0.010, 1.654, 0.0}, 0.112, 0.104, 0.628, 0.630, 0.260, 4, 4, 1.0},
+		{Vec3{0.010, 1.640, 0.0}, 0.111, 0.103, 0.628, 0.630, 0.258, 4, 4, 1.0},
+		{Vec3{0.010, 1.655, 0.0}, 0.113, 0.105, 0.628, 0.630, 0.260, 4, 4, 1.0},
 	}
 	sm_loft_vertical(&m, strap_rings[:], 16, false, false)
 
@@ -1441,20 +1520,33 @@ build_board :: proc(out_dir: string) {
 	sm_quad(&m, bot_l[0], bot_r[0], top_r[0], top_l[0])
 	sm_quad(&m, top_l[nz], top_r[nz], bot_r[nz], bot_l[nz])
 
-	// Sculpted dark step-in bindings + angled heel cups at z = ±0.25 (zero boot clipping!)
+	// Sculpted bindings: baseplate + heel cup + arched 3D ankle strap over skate sneaker instep!
 	for side in 0 ..< 2 {
 		zb := f32(0.25) if side == 0 else f32(-0.25)
 		bp := [2]Ring_Spec{
-			{Vec3{0.01, 0.048, zb}, 0.105, 0.082, 0.628, 0.630, 0.258, 0, 0, 1.0},
-			{Vec3{0.01, 0.058, zb}, 0.100, 0.078, 0.628, 0.630, 0.260, 0, 0, 1.0},
+			{Vec3{0.01, 0.048, zb}, 0.108, 0.084, 0.628, 0.630, 0.258, 0, 0, 1.0},
+			{Vec3{0.01, 0.058, zb}, 0.102, 0.080, 0.628, 0.630, 0.260, 0, 0, 1.0},
 		}
 		sm_loft_vertical(&m, bp[:], 10, false, true)
 		hb := [3]Ring_Spec{
-			{Vec3{-0.096, 0.058, zb}, 0.014, 0.068, 0.628, 0.630, 0.258, 0, 0, 1.0},
-			{Vec3{-0.106, 0.105, zb}, 0.013, 0.062, 0.628, 0.630, 0.258, 0, 0, 1.0},
-			{Vec3{-0.112, 0.135, zb}, 0.009, 0.048, 0.628, 0.630, 0.258, 0, 0, 1.0},
+			{Vec3{-0.098, 0.058, zb}, 0.015, 0.072, 0.628, 0.630, 0.258, 0, 0, 1.0},
+			{Vec3{-0.110, 0.112, zb}, 0.014, 0.066, 0.628, 0.630, 0.258, 0, 0, 1.0},
+			{Vec3{-0.116, 0.148, zb}, 0.010, 0.050, 0.628, 0.630, 0.258, 0, 0, 1.0},
 		}
 		sm_loft_vertical(&m, hb[:], 8, true, true)
+		// 3D curved binding strap arching cleanly over sneaker toe/instep (x = +0.065, y = 0.06..0.145)
+		st_n :: 8
+		strap_nodes: [st_n]Limb_Node
+		for k in 0 ..< st_n {
+			fk := f32(k) / f32(st_n - 1)
+			ang := lerp32(-0.08, f32(math.PI) + 0.08, fk)
+			sa := math.sin(ang)
+			ca := math.cos(ang)
+			pt := Vec3{0.058 + 0.025 * sa, 0.058 + 0.088 * sa, zb + 0.086 * ca}
+			tan := geometry.vec3_normalize(Vec3{0.025 * ca, 0.088 * ca, -0.086 * sa})
+			strap_nodes[k] = Limb_Node{pt, tan, 0.018, 0.008, 0.0, 0.628, 0.630, 0.258, 0, 0, 1.0}
+		}
+		sm_loft_limb(&m, strap_nodes[:], 6, false, false)
 	}
 
 	verts := collections.to_slice(&m.verts)

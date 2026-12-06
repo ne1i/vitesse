@@ -170,7 +170,7 @@ dq_transform_point :: proc "contextless" (dq: Dual_Quat, p: rl.Vector3) -> rl.Ve
 
 // ---------------------------------------------------------------- Skinned Rider State
 
-MAX_RIDER_VERTS :: 2400
+MAX_RIDER_VERTS :: 3600
 
 Rider_Skin_Weight :: struct {
 	b0, b1: u8,
@@ -631,17 +631,22 @@ load_rider :: proc() {
 		"  vec3 N=normalize(wNorm);\n" +
 		"  if (!gl_FrontFacing) N=-N;\n" +
 		"  vec3 V=normalize(viewPos - wPos);\n" +
-		"  vec3 L=normalize(vec3(0.35, 0.80, 0.50));\n" +
+		"  vec3 L=normalize(vec3(0.45, 0.78, 0.44));\n" +
+		"  vec3 H=normalize(L + V);\n" +
 		"  float ndl=dot(N, L);\n" +
-		"  // Clean smooth half-Lambert alpine shading + gentle warm rim light (zero blotchy ink seams)\n" +
-		"  float diff=clamp(ndl * 0.5 + 0.5, 0.0, 1.0);\n" +
-		"  float wrap=smoothstep(0.18, 0.72, diff);\n" +
-		"  vec3 shadowCol=tex * vec3(0.64, 0.66, 0.82);\n" +
-		"  vec3 lit=mix(shadowCol, tex * 1.04, wrap);\n" +
-		"  float hi=smoothstep(0.68, 0.92, ndl);\n" +
-		"  lit+=tex * vec3(0.12, 0.10, 0.08) * hi;\n" +
-		"  float fres=pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 3.0);\n" +
-		"  lit+=vec3(1.0, 0.80, 0.55) * fres * wrap * 0.24;\n" +
+		"  // Rich 3D sculptural shading: deep cool alpine shadow, crisp lit volume, sky-bounce fill & glossy specular!\n" +
+		"  float wrap=smoothstep(-0.18, 0.55, ndl);\n" +
+		"  float skyFill=clamp(N.y * 0.5 + 0.5, 0.0, 1.0);\n" +
+		"  vec3 shadowCol=tex * mix(vec3(0.38, 0.40, 0.58), vec3(0.56, 0.58, 0.76), skyFill);\n" +
+		"  vec3 lit=mix(shadowCol, tex * 1.06, wrap);\n" +
+		"  // Warm key highlight + crisp Blinn-Phong specular gleam on shades, buckle & board\n" +
+		"  float spec=pow(max(dot(N, H), 0.0), 28.0) * smoothstep(0.10, 0.45, ndl);\n" +
+		"  lit+=vec3(0.28, 0.25, 0.20) * spec;\n" +
+		"  // Subtle crisp dark silhouette outline + warm sunset rim\n" +
+		"  float fres=1.0 - clamp(abs(dot(N, V)), 0.0, 1.0);\n" +
+		"  float contour=smoothstep(0.76, 0.90, fres);\n" +
+		"  lit=mix(lit, lit * 0.42, contour * (1.0 - wrap * 0.55));\n" +
+		"  lit+=vec3(1.0, 0.78, 0.46) * pow(fres, 2.6) * wrap * 0.28;\n" +
 		"  float dist=length(wPos - viewPos); float fo=1.0 - exp(-pow(dist * fogDensity, 2.0));\n" +
 		"  finalColor=vec4(mix(lit, fogColor, clamp(fo, 0.0, 1.0)), colDiffuse.a);\n" +
 		"}\n"
