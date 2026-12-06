@@ -262,6 +262,9 @@
       VITESSE_ELF_INTERPRETER = "${pkgs.glibc}/lib/ld-linux-x86-64.so.2";
       VITESSE_RAYLIB_LIB = "${pkgs.raylib}/lib";
       shellHook = ''
+        export NIX_LD="${pkgs.glibc}/lib/ld-linux-x86-64.so.2"
+        export NIX_LD_LIBRARY_PATH="${pkgs.raylib}/lib''${NIX_LD_LIBRARY_PATH:+:$NIX_LD_LIBRARY_PATH}"
+        export LD_LIBRARY_PATH="${pkgs.raylib}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         ${preCommitCheck.shellHook}
       '';
     };
