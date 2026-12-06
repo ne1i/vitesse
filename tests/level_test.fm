@@ -595,17 +595,21 @@ test_mountain_and_formula_features :: proc() {
 		check_cond(geometry.aabb3_contains(rail.bounds, rail.a) && geometry.aabb3_contains(rail.bounds, rail.b), "rail Aabb3")
 	}
 
-	// 3. Verify Ride_Stance tagged union transitions (Carve -> Darkslide -> Air)
+	// 3. Verify Ride_Stance tagged union transitions (Carve -> Powerslide -> Darkslide -> Air) & downhill pitch sign
 	game.mountain_teleport(0)
 	_, is_carve := game.mt_rider.stance.(game.Stance_Carve)
 	check_cond(is_carve, "stance initiale Carve")
+	game.step_mountain_rider(game.Input{drift = true, right = true}, 1.0 / 60.0)
+	_, is_ps := game.mt_rider.stance.(game.Stance_Powerslide)
+	check_cond(is_ps, "stance Powerslide")
+	check_cond(game.mt_rider.pitch < 0.0, "pitch negatif en descente")
 	game.step_mountain_rider(game.Input{darkslide = true}, 1.0 / 60.0)
 	_, is_ds := game.mt_rider.stance.(game.Stance_Darkslide)
 	check_cond(is_ds, "stance Darkslide")
 	game.step_mountain_rider(game.Input{up_pressed = true}, 1.0 / 60.0)
 	_, is_air := game.mt_rider.stance.(game.Stance_Air)
 	check_cond(is_air, "stance Air apres ollie")
-	check_cond(game.mt_rider.heading == math.Turns(0.0), "Turns heading intact")
+	check_cond(game.mt_world.ring_count >= 30, "chaine d'anneaux balistiques generee")
 }
 
 main :: proc() -> int {

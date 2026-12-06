@@ -20,7 +20,7 @@ TRACK_COUNT        :: 9
 TRAINING_TRACK     :: TRACK_COUNT
 MENU_TRACK_COUNT   :: TRACK_COUNT + 1
 CUSTOM_TRACK       :: MENU_TRACK_COUNT
-STOP_MOTION_FPS    :: f32(12.0)
+STOP_MOTION_FPS    :: f32(10.0)
 CHECKPOINT_COUNT   :: 3
 OFF_TRACK_WIDTH    :: f32(6.0)
 BANK_HEIGHT        :: f32(2.0)
@@ -153,6 +153,11 @@ Stance_Grind :: struct {
 	darkslide:  bool,
 }
 
+Stance_Powerslide :: struct {
+	dir:    f32,
+	hold_t: f32,
+}
+
 Stance_Darkslide :: struct {
 	balance: f32,
 	hold_t:  f32,
@@ -163,6 +168,7 @@ Ride_Stance :: union #no_nil {
 	Stance_Carve,
 	Stance_Air,
 	Stance_Grind,
+	Stance_Powerslide,
 	Stance_Darkslide,
 }
 
@@ -396,8 +402,10 @@ Player :: struct {
 	meter:         f32,
 	boosting:      bool,
 	tuck:          bool,
-	drift:         bool,
-	darkslide:     bool,
+	drift:          bool,
+	powerslide_k:   f32,
+	powerslide_dir: f32,
+	darkslide:      bool,
 	darkslide_k:   f32,
 	darkslide_t:   f32,
 	grinding:      bool,
@@ -476,8 +484,10 @@ Pose :: struct {
 	steer:      f32,
 	air_k:      f32,
 	tuck_k:      f32,
-	boost_k:     f32,
-	darkslide_k: f32,
+	boost_k:        f32,
+	powerslide_k:   f32,
+	powerslide_dir: f32,
+	darkslide_k:    f32,
 }
 
 Ghost_Frame :: struct {

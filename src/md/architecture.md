@@ -37,9 +37,12 @@ Le projet exploite directement les forces de Formula et de sa bibliothèque stan
 L'animation visuelle utilise une horloge quantifiée à 12 images par seconde (`STOP_MOTION_FPS`) indépendante de la simulation physique (240 Hz) et de la caméra :
 
 - Le personnage quantifie sa pose IK (`crouch`, `squash`, `air_k`, `tuck_k`, `boost_k`, `grab_blend`, `steer`, `spin`, `flip`, temps de flottement), amplifie le tassement/étirement sur les sauts et réceptions, et applique un micro-tremblement déterministe par image stop-motion.
-- Une écharpe articulée de 5 facettes suit la vitesse du rider à 12 i/s.
-- Les décors animés (bonhommes de neige, éoliennes, cristaux flottants, tours néon, pics volcaniques, obélisques de glace, fanions de porte et chevrons de boost) avancent également par paliers stop-motion.
-- La touche `F2` bascule entre le rendu stop-motion (actif par défaut) et une interpolation continue.
+## Rendu stylisé cel-shading / halftone, stop-motion et Mont Vitesse SSX
+
+- **Shaders procéduraux façon Lethal League Blaze / Jet Set Radio** (`FOG_FS` dans `app.fm` et `rider_shader` dans `rider.fm`) : bruit FBM multi-octaves en espace monde, dérives de neige, côtes de damage, strates rocheuses, étincelles cristallines, cel-shading en 3 bandes avec trame de points halftone tournée dans les ombres, contours Fresnel à l'encre et rim-light coucher de soleil. Le terrain du Mont Vitesse interpole des gradients perceptuels OKLab par sommet (`mesh_builder_quad_grad`) au lieu de tuiles monochromes.
+- **Personnage Blender sculpté** (`tools/rider_blender.py` régénère `rider_model.h` et `assets/rider_atlas.png`) : hanches, bassin, cuisses, genoux pincés, mollets et plis de jean sculptés avec atlas pixel-art conservé et semelle Darkslide dédiée.
+- **Animation stop-motion 10 i/s** (`sm_time`, `sm_quant`, `sm_jitter` dans `models.fm` et `rider.fm`) : les poses du squelette (carving, Powerslide/Backslide à 68° sur `Ctrl`, Darkslide inversé d'un demi-tour sur `E`, grabs, écharpe 6 segments) s'animent par paliers à 10 i/s tandis que la caméra de poursuite reste fluide à 60 i/s. `F2` bascule entre stop-motion et interpolation continue.
+- **Mont Vitesse façon SSX** (`mountain.fm`) : vallée alpine de 920×2160 m avec superpipe canyon, falaises étagées, arches rocheuses et portiques de festival, sky-rails à capture directe, chaînes de 3 anneaux calculées sur la parabole balistique exacte des tremplins, inclinaison de planche collée au tangage et au dévers de la pente, palette OKLCH cuite via `#run`, `Ride_Stance` exhaustif (`union #no_nil`), `#soa` particules et `std:random` `Xoshiro256++`.
 
 ## Construction et exécutables
 

@@ -356,20 +356,35 @@ cyl("belt", 96, 4, 0.045, 0.085, belt_paint)
 cyl("boxer", 96, 6, 0.085, 0.115, lambda th, y, i, j: (250, 250, 250) if i % 8 == 0 else grain((92, 160, 236), i, j, 13))
 cyl("boxer2", 96, 5, 0.115, 0.140, lambda th, y, i, j: (40, 40, 44) if (j == 2 and i % 4 != 3) else (250, 250, 250))
 P = Part("pelvis")
-n = 16
-PR = [(-0.21, 0.070, 0.112), (-0.17, 0.110, 0.172), (-0.08, 0.128, 0.194), (0.00, 0.127, 0.190), (0.07, 0.125, 0.186)]
-P.loft([ring(y, rx, rz, n) for (y, rx, rz) in PR], "jean_p", True, True)
-P.loft([ring(y, 0.131, 0.192, n) for y in (0.045, 0.085)], "belt", True, True)
-P.loft([ring(y, 0.118, 0.178, n) for y in (0.085, 0.115)], "boxer", False, False)
-P.loft([ring(y, 0.116, 0.175, n) for y in (0.115, 0.140)], "boxer2", False, True)
+n = 20
+def pelvis_shape(th, y):
+    # Subtle anatomical glute volume at back (-X) with center cleft, flatter front (+X), athletic hip curve
+    back = max(0.0, -math.cos(th))
+    front = max(0.0, math.cos(th))
+    glute_band = math.exp(-((y + 0.085) / 0.078) ** 2)
+    cheeks = (back ** 1.6) * (0.65 + 0.45 * (math.sin(th) ** 2))
+    cleft = math.exp(-((abs(th) - math.pi) / 0.24) ** 2)
+    return 1.0 + 0.16 * glute_band * cheeks - 0.07 * glute_band * cleft - 0.04 * (front ** 2)
+PR = [
+    (-0.205, 0.072, 0.114, -0.008),
+    (-0.155, 0.118, 0.180, -0.018),
+    (-0.085, 0.132, 0.202, -0.022),
+    (-0.015, 0.128, 0.196, -0.012),
+    ( 0.045, 0.124, 0.188, -0.004),
+    ( 0.070, 0.122, 0.184,  0.000),
+]
+P.loft([ring(y, rx, rz, n, cx=cx, shape=lambda th, y=y: pelvis_shape(th, y)) for (y, rx, rz, cx) in PR], "jean_p", True, True)
+P.loft([ring(y, 0.126, 0.188, n) for y in (0.045, 0.085)], "belt", True, True)
+P.loft([ring(y, 0.114, 0.174, n) for y in (0.085, 0.115)], "boxer", False, False)
+P.loft([ring(y, 0.112, 0.172, n) for y in (0.115, 0.140)], "boxer2", False, True)
 PARTS["pelvis"] = P.obj()
 
-# ================================================================== JAMBES : jean baggy, genou en rotule (les deux pièces s'arrondissent au genou)
-RK = 0.116
-leg_sh = lambda th: 1.0 + 0.03 * math.cos(2 * th) + 0.02 * math.cos(3 * th + 0.5)
-def dome(yc, r, sgn, n):
+# ================================================================== JAMBES : jean sculpté (cuisse, genou pincé, mollet, plis sur chaussure)
+RK = 0.094
+leg_sh = lambda th: 1.0 + 0.04 * math.cos(th) + 0.025 * math.cos(2 * th) + 0.018 * math.cos(3 * th + 0.5)
+def dome(yc, r, sgn, n, cx=0.0):
     """Demi-sphère (anneaux) centrée en yc, vers +y (sgn=1) ou -y (sgn=-1), sans le pôle."""
-    return [ring(yc + sgn * r * math.sin(math.radians(a)), r * 1.04 * math.cos(math.radians(a)), r * math.cos(math.radians(a)), n, shape=leg_sh)
+    return [ring(yc + sgn * r * math.sin(math.radians(a)), r * 1.04 * math.cos(math.radians(a)), r * math.cos(math.radians(a)), n, cx=cx, shape=leg_sh)
             for a in (80, 58, 32)][:: -sgn if sgn < 0 else 1][::-1 if sgn > 0 else 1]
 cyl("jean_t", 72, 62, -0.12, 0.50, jean_paint(lambda y: 0.44 - y, 72, lambda th, y, i, j, c: knee_folds(th, y, i, j, c, -0.12, 0.07)))
 def shin_extra(th, y, i, j, c):
@@ -382,18 +397,43 @@ cyl("jean_s", 72, 64, -0.08, 0.56, jean_paint(lambda y: 0.88 - y, 72, shin_extra
 flat("jean_in", (120, 96, 20))
 
 P = Part("thigh")
-n = 12
-rings = dome(0.0, RK, -1, n)
-rings += [ring(y, r * 1.04, r, n, shape=leg_sh) for (y, r) in ((0.0, RK), (0.12, 0.122), (0.24, 0.128), (0.36, 0.133), (0.46, 0.135), (0.50, 0.132))]
+n = 14
+def thigh_shape(th, y):
+    # Quad fullness in front (+X), subtle hamstring back (-X), pinched toward knee
+    t = clamp(y / 0.46, 0.0, 1.0)
+    quad = 0.08 * math.sin(math.pi * t) * max(0.0, math.cos(th)) ** 1.5
+    ham = 0.06 * (t ** 0.8) * max(0.0, -math.cos(th)) ** 1.5
+    return 1.0 + quad + ham + 0.02 * math.cos(3 * th + 0.5)
+rings = dome(0.0, RK, -1, n, cx=0.010)
+thigh_prof = [
+    (0.00, 0.098, 0.092,  0.010),  # articulated knee joint
+    (0.08, 0.106, 0.098,  0.014),  # lower quad taper
+    (0.18, 0.122, 0.112,  0.014),  # mid-thigh quad contour
+    (0.30, 0.130, 0.120,  0.004),  # upper thigh fullness
+    (0.40, 0.126, 0.116, -0.008),  # hip/glute transition tucked cleanly inside pelvis
+    (0.45, 0.112, 0.104, -0.006),
+]
+rings += [ring(y, rx, rz, n, cx=cx, shape=lambda th, y=y: thigh_shape(th, y)) for (y, rx, rz, cx) in thigh_prof]
 P.loft(rings, "jean_t", True, True)
 PARTS["thigh"] = P.obj()
 
 P = Part("shin")
-bunch = [(-0.040, 0.124, 0.0), (-0.024, 0.136, 0.3), (-0.002, 0.129, 1.6), (0.022, 0.137, 2.7), (0.046, 0.127, 4.0), (0.070, 0.131, 5.1)]
-rings = [ring(-0.044, 0.100, 0.096, n)]                                                  # ourlet retourné vers l'intérieur
-rings += [ring(y, r * 1.04, r, n, shape=lambda th, ph=ph: 1.0 + 0.035 * math.cos(3 * th + ph)) for (y, r, ph) in bunch]
-rings += [ring(y, r * 1.04, r, n, shape=leg_sh) for (y, r) in ((0.12, 0.122), (0.24, 0.118), (0.34, 0.116), (0.44, RK))]
-rings += dome(0.44, RK, 1, n)
+def shin_shape(th, y):
+    # Calf muscle fullness at rear (-X) around y=0.28, tapered lower ankle
+    calf = math.exp(-((y - 0.28) / 0.09) ** 2)
+    return 1.0 + 0.12 * calf * max(0.0, -math.cos(th)) ** 1.6 + 0.03 * max(0.0, math.cos(th)) + 0.018 * math.cos(3 * th + 0.5)
+bunch = [(-0.040, 0.114, 0.0), (-0.024, 0.126, 0.3), (-0.002, 0.118, 1.6), (0.022, 0.124, 2.7), (0.046, 0.112, 4.0), (0.070, 0.108, 5.1)]
+rings = [ring(-0.044, 0.092, 0.088, n)]                                                  # ourlet retourné vers l'intérieur
+rings += [ring(y, r * 1.04, r, n, cx=0.004, shape=lambda th, ph=ph: 1.0 + 0.035 * math.cos(3 * th + ph)) for (y, r, ph) in bunch]
+shin_prof = [
+    (0.12, 0.094, 0.090, -0.004),  # slimmed ankle taper
+    (0.20, 0.102, 0.096, -0.012),  # lower calf rise
+    (0.29, 0.114, 0.106, -0.016),  # sculpted calf muscle bulge
+    (0.37, 0.102, 0.096, -0.004),  # below-knee taper
+    (0.44, 0.098, 0.092,  0.010),  # articulated knee cap
+]
+rings += [ring(y, rx, rz, n, cx=cx, shape=lambda th, y=y: shin_shape(th, y)) for (y, rx, rz, cx) in shin_prof]
+rings += dome(0.44, RK, 1, n, cx=0.010)
 P.loft(rings, lambda i, k: "jean_in" if i == 0 else "jean_s", True, True)
 PARTS["shin"] = P.obj()
 
@@ -497,7 +537,19 @@ def deck_paint(z, x, i, j):
     if abs(abs(z) - 0.62) < 0.006: c = (255, 196, 28)
     return grain(c, i, j, 18, 0.04)
 plan("deck", 156, 30, lambda p: (p[2], p[0]), -0.78, 0.78, -0.15, 0.15, deck_paint)
-flat("base", (24, 24, 30)); flat("side", (250, 196, 30))
+def base_paint(z, x, i, j):
+    # Fiery pixel-art Darkslide base graphic (matches PS2 deck style)
+    hw = hw_at(z)
+    c = (24, 24, 34)
+    chev = ((abs(z) * 5.5 - abs(x) * 6.0) % 1.0)
+    if abs(z) > 0.60: c = (255, 102, 32)
+    elif chev < 0.38: c = (255, 118, 36) if abs(z) < 0.42 else (255, 204, 42)
+    elif abs(x) > 0.90 * hw - 0.012: c = (255, 204, 42)
+    d = abs(z) / 0.11 + abs(x) / 0.08
+    if d < 1.0: c = (40, 210, 120) if d < 0.65 else NOIR
+    return grain(c, i, j, 19, 0.05)
+plan("base", 156, 30, lambda p: (p[2], p[0]), -0.78, 0.78, -0.15, 0.15, base_paint)
+flat("side", (250, 196, 30))
 flat("bind", (32, 32, 38)); flat("bind2", (90, 94, 104)); flat("strap", (220, 40, 46)); flat("buckle", (205, 210, 220))
 P = Part("board")
 zs = [-L / 2 + L * (0.5 - 0.5 * math.cos(math.pi * i / NS)) for i in range(NS + 1)]

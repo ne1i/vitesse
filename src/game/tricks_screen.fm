@@ -131,6 +131,7 @@ render_demos :: proc() {
 			projection = rl.CAMERA_PERSPECTIVE,
 		}
 		rl.SetShaderValue(fog_shader, loc_view_pos, &c.position, rl.SHADER_UNIFORM_VEC3)
+		rl.SetShaderValue(rider_shader, loc_rider_view, &c.position, rl.SHADER_UNIFORM_VEC3)
 		rl.BeginTextureMode(demo_targets[i])
 		rl.ClearBackground(rl.Color{120, 165, 225, 255})
 		rl.DrawRectangleGradientV(0, 0, DEMO_WIDTH, DEMO_HEIGHT, rl.Color{70, 125, 205, 255}, rl.Color{200, 222, 245, 255})

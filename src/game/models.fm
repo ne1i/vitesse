@@ -31,6 +31,8 @@ World_Model :: enum i32 {
 	Lift_Cabin      = 19,
 	Boost_Ring      = 20,
 	Signpost        = 21,
+	Festival_Arch   = 22,
+	Rock_Arch       = 23,
 }
 
 world_meshes: [World_Model]rl.Mesh
@@ -433,12 +435,12 @@ build_lift_cabin_mesh :: proc() -> rl.Mesh {
 // Faceted octagonal aerial boost hoop (in XY plane, rider flies along Z through the center).
 build_boost_ring_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	gold := oklch_color(0.85, 0.19, math.Turns(0.24))
-	cyan := oklch_color(0.84, 0.16, math.Turns(0.56))
-	sides :: 10
-	r_out :: f32(3.6)
-	r_in :: f32(2.9)
-	hz :: f32(0.32)
+	gold := oklch_color(0.88, 0.21, math.Turns(0.22))
+	cyan := oklch_color(0.84, 0.19, math.Turns(0.56))
+	sides :: 14
+	r_out :: f32(5.2)
+	r_in :: f32(4.0)
+	hz :: f32(0.45)
 	step := math.FULL_TURN / math.Turns(sides)
 	for i in 0 ..< sides {
 		s0, c0 := math.sine_cosine(math.Turns(i) * step)
@@ -465,210 +467,55 @@ build_signpost_mesh :: proc() -> rl.Mesh {
 	return mb_upload(&mb)
 }
 
-// ---------------------------------------------------------------- Sculpted Stop-Motion Rider Meshes
-
-build_rider_board_mesh :: proc() -> rl.Mesh {
+// Towering SSX-style alpine race festival arch with twin steel towers, neon banner, and pennants.
+build_festival_arch_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	top_navy := oklch_color(0.32, 0.11, math.Turns(0.72))
-	top_gold := oklch_color(0.84, 0.17, math.Turns(0.24))
-	top_emerald := oklch_color(0.66, 0.18, math.Turns(0.42))
-	base_darkslide := oklch_color(0.72, 0.22, math.Turns(0.09)) // fiery darkslide bottom graphic!
-	base_stripe := rl.Color{250, 250, 252, 255}
-	edge_steel := rl.Color{210, 220, 232, 255}
-
-	// Twin-tip snowboard profile along Z (-0.82 tail .. +0.82 nose) with upturned rockers
-	Profile :: struct { z, hw, y: f32 }
-	prof := [9]Profile{
-		{-0.82, 0.06, 0.10}, {-0.72, 0.155, 0.04}, {-0.54, 0.175, 0.00},
-		{-0.25, 0.158, 0.00}, {0.00, 0.152, 0.00}, {0.25, 0.158, 0.00},
-		{0.54, 0.175, 0.00}, {0.72, 0.155, 0.04}, {0.82, 0.06, 0.10},
+	steel := rl.Color{46, 54, 72, 255}
+	orange := oklch_color(0.76, 0.22, math.Turns(0.10))
+	cyan := oklch_color(0.82, 0.18, math.Turns(0.56))
+	gold := oklch_color(0.88, 0.19, math.Turns(0.23))
+	for side in SIDES {
+		mb_box(&mb, v3(side * 16.5, -4.0, 0), 1.8, 22.0, 1.8, steel)
+		mb_box(&mb, v3(side * 16.5, 4.0, 0), 2.2, 3.2, 2.2, orange)
+		mb_box(&mb, v3(side * 16.5, 11.0, 0), 2.2, 3.2, 2.2, cyan)
 	}
-	th :: f32(0.032)
-	for i in 0 ..< len(prof) - 1 {
-		a, b := prof[i], prof[i + 1]
-		top_c := top_emerald if (i == 0 || i == 7) else (top_gold if (i == 1 || i == 6) else top_navy)
-		bot_c := base_stripe if (i % 2) == 1 else base_darkslide
-		// Top deck
-		mesh_builder_quad(&mb, v3(-a.hw, a.y + th, a.z), v3(a.hw, a.y + th, a.z), v3(b.hw, b.y + th, b.z), v3(-b.hw, b.y + th, b.z), top_c, 0.96)
-		// Bottom darkslide base
-		mesh_builder_quad(&mb, v3(a.hw, a.y, a.z), v3(-a.hw, a.y, a.z), v3(-b.hw, b.y, b.z), v3(b.hw, b.y, b.z), bot_c, 0.92)
-		// Steel sidewalls
-		mesh_builder_quad(&mb, v3(-a.hw, a.y, a.z), v3(-a.hw, a.y + th, a.z), v3(-b.hw, b.y + th, b.z), v3(-b.hw, b.y, b.z), edge_steel, -1.0)
-		mesh_builder_quad(&mb, v3(a.hw, a.y + th, a.z), v3(a.hw, a.y, a.z), v3(b.hw, b.y, b.z), v3(b.hw, b.y + th, b.z), edge_steel, -1.0)
-	}
-	// Center graphic stripe + binding baseplates & highbacks
-	mesh_builder_quad(&mb, v3(-0.04, th + 0.004, -0.52), v3(0.04, th + 0.004, -0.52), v3(0.04, th + 0.004, 0.52), v3(-0.04, th + 0.004, 0.52), top_gold, 1.0)
-	for zs in SIDES {
-		mb_box(&mb, v3(0.0, th, zs * 0.25), 0.24, 0.03, 0.16, rl.Color{42, 46, 56, 255})
-		mb_box(&mb, v3(-0.11, th + 0.02, zs * 0.25), 0.04, 0.12, 0.14, rl.Color{225, 52, 46, 255})
+	// Overhead truss banner
+	mb_box(&mb, v3(0, 14.5, 0), 36.0, 3.4, 1.2, orange)
+	mb_box(&mb, v3(0, 16.4, 0), 34.0, 0.7, 1.5, gold)
+	mb_box(&mb, v3(0, 14.0, 0), 34.0, 0.6, 1.5, cyan)
+	// Hanging festival pennants along the underside
+	for i in 0 ..< 9 {
+		px := -12.0 + f32(i) * 3.0
+		col := gold if (i % 2) == 0 else cyan
+		mesh_builder_triangle(&mb, v3(px - 0.85, 14.0, 0.4), v3(px + 0.85, 14.0, 0.4), v3(px, 11.6, 0.4), col, 0.96)
+		mesh_builder_triangle(&mb, v3(px + 0.85, 14.0, -0.4), v3(px - 0.85, 14.0, -0.4), v3(px, 11.6, -0.4), col, 0.86)
 	}
 	return mb_upload(&mb)
 }
 
-build_rider_shoe_mesh :: proc() -> rl.Mesh {
+// Massive sculpted granite & snow natural bridge arch spanning high across an SSX canyon.
+build_rock_arch_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	sole := rl.Color{238, 240, 246, 255}
-	boot := oklch_color(0.56, 0.21, math.Turns(0.07))
-	strap := rl.Color{38, 42, 52, 255}
-	// Chunky sculpted snowboard boot (+X is toe forward)
-	mb_box(&mb, v3(0.04, -0.14, 0.0), 0.30, 0.05, 0.15, sole)
-	mb_box(&mb, v3(0.03, -0.09, 0.0), 0.28, 0.12, 0.14, boot)
-	mb_box(&mb, v3(-0.02, 0.02, 0.0), 0.18, 0.14, 0.135, boot)
-	mb_box(&mb, v3(0.05, -0.01, 0.0), 0.16, 0.045, 0.155, strap)
-	return mb_upload(&mb)
-}
-
-// Sculpted baggy snowboard pant shin with boot cuff gather, calf bulge, and tapered knee.
-build_rider_shin_mesh :: proc() -> rl.Mesh {
-	mb: Mesh_Builder
-	pant := oklch_color(0.84, 0.17, math.Turns(0.26))
-	cuff := oklch_color(0.74, 0.15, math.Turns(0.26))
-	patch := oklch_color(0.54, 0.16, math.Turns(0.41))
-	rings := [7]Loft_Ring{
-		{y = 0.00, rx = 0.118, rz = 0.112, ox = 0.010,  oz = 0.0, col = cuff},
-		{y = 0.06, rx = 0.136, rz = 0.130, ox = 0.008,  oz = 0.0, col = pant},  // gathered cuff over boot
-		{y = 0.15, rx = 0.122, rz = 0.118, ox = -0.012, oz = 0.0, col = pant},  // ankle taper
-		{y = 0.27, rx = 0.128, rz = 0.120, ox = -0.022, oz = 0.0, col = patch}, // sculpted calf fullness
-		{y = 0.37, rx = 0.108, rz = 0.104, ox = 0.005,  oz = 0.0, col = pant},
-		{y = 0.42, rx = 0.096, rz = 0.094, ox = 0.016,  oz = 0.0, col = patch}, // articulated knee cap
-		{y = 0.45, rx = 0.088, rz = 0.086, ox = 0.008,  oz = 0.0, col = pant},
+	granite := oklch_color(0.36, 0.05, math.Turns(0.74))
+	snow_cap := rl.Color{246, 246, 255, 255}
+	segs :: 13
+	span :: f32(38.0)
+	height :: f32(36.0)
+	for i in 0 ..< segs {
+		u0 := f32(i) / f32(segs)
+		u1 := f32(i + 1) / f32(segs)
+		a0 := math.HALF_TURN * math.Turns(u0)
+		a1 := math.HALF_TURN * math.Turns(u1)
+		s0, c0 := math.sine_cosine(a0)
+		s1, c1 := math.sine_cosine(a1)
+		x0, y0 := -f32(c0) * span, f32(s0) * height - 4.0
+		x1, y1 := -f32(c1) * span, f32(s1) * height - 4.0
+		thick := f32(4.4) + 3.0 * (1.0 - f32(s0))
+		mb_box(&mb, v3((x0 + x1) * 0.5, (y0 + y1) * 0.5 - thick * 0.5, 0.0), fabs_f32(x1 - x0) + 5.8, thick + 3.2, 13.0, granite)
+		if f32(s0) > 0.35 {
+			mb_box(&mb, v3((x0 + x1) * 0.5, (y0 + y1) * 0.5 + thick * 0.42, 0.0), fabs_f32(x1 - x0) + 5.2, 2.0, 12.2, snow_cap)
+		}
 	}
-	mb_loft(&mb, rings[:], 9, 0.035, 401)
-	return mb_upload(&mb)
-}
-
-// Sculpted athletic/baggy thigh: knee joint -> quad/hamstring contour -> full hip volume.
-build_rider_thigh_mesh :: proc() -> rl.Mesh {
-	mb: Mesh_Builder
-	pant := oklch_color(0.85, 0.17, math.Turns(0.26))
-	stripe := oklch_color(0.56, 0.16, math.Turns(0.41))
-	knee_pad := rl.Color{46, 52, 66, 255}
-	rings := [7]Loft_Ring{
-		{y = -0.02, rx = 0.092, rz = 0.090, ox = 0.012,  oz = 0.0, col = knee_pad}, // sculpted knee pad
-		{y = 0.06,  rx = 0.106, rz = 0.102, ox = 0.018,  oz = 0.0, col = pant},
-		{y = 0.17,  rx = 0.130, rz = 0.122, ox = 0.022,  oz = 0.0, col = stripe},   // quad fullness
-		{y = 0.29,  rx = 0.144, rz = 0.132, ox = 0.010,  oz = 0.0, col = pant},     // upper thigh taper
-		{y = 0.39,  rx = 0.150, rz = 0.138, ox = -0.016, oz = 0.0, col = pant},     // glute/hip transition
-		{y = 0.44,  rx = 0.132, rz = 0.126, ox = -0.012, oz = 0.0, col = pant},
-		{y = 0.46,  rx = 0.102, rz = 0.102, ox = 0.000,  oz = 0.0, col = pant},
-	}
-	mb_loft(&mb, rings[:], 9, 0.035, 411)
-	return mb_upload(&mb)
-}
-
-// Sculpted pelvis/hips/seat with natural athletic glute contour, hip width, and belt with buckle.
-build_rider_pelvis_mesh :: proc() -> rl.Mesh {
-	mb: Mesh_Builder
-	pant := oklch_color(0.84, 0.17, math.Turns(0.26))
-	seat := oklch_color(0.76, 0.16, math.Turns(0.26))
-	belt := rl.Color{58, 42, 34, 255}
-	rings := [7]Loft_Ring{
-		{y = -0.09, rx = 0.132, rz = 0.178, ox = -0.014, oz = 0.0, col = seat}, // lower seat/crotch curve
-		{y = -0.02, rx = 0.164, rz = 0.220, ox = -0.028, oz = 0.0, col = seat}, // natural glute & hip volume
-		{y = 0.07,  rx = 0.162, rz = 0.222, ox = -0.020, oz = 0.0, col = pant}, // full hip contour
-		{y = 0.15,  rx = 0.150, rz = 0.200, ox = -0.008, oz = 0.0, col = pant}, // upper hip taper
-		{y = 0.19,  rx = 0.148, rz = 0.194, ox = -0.002, oz = 0.0, col = belt}, // belt band
-		{y = 0.24,  rx = 0.148, rz = 0.194, ox = -0.002, oz = 0.0, col = belt},
-		{y = 0.27,  rx = 0.138, rz = 0.180, ox = 0.000,  oz = 0.0, col = pant},
-	}
-	mb_loft(&mb, rings[:], 10, 0.026, 421)
-	// Belt buckle in front (+X)
-	mb_box(&mb, v3(0.150, 0.19, 0.0), 0.03, 0.06, 0.075, oklch_color(0.84, 0.15, math.Turns(0.24)))
-	return mb_upload(&mb)
-}
-
-// Sculpted athletic snowboard parka torso + alpine backcountry backpack.
-build_rider_torso_mesh :: proc() -> rl.Mesh {
-	mb: Mesh_Builder
-	jacket := oklch_color(0.92, 0.02, math.Turns(0.65))
-	yoke := oklch_color(0.55, 0.18, math.Turns(0.68))
-	hem := rl.Color{46, 52, 68, 255}
-	pack := oklch_color(0.58, 0.19, math.Turns(0.09))
-	pack_trim := oklch_color(0.84, 0.16, math.Turns(0.24))
-	rings := [8]Loft_Ring{
-		{y = -0.04, rx = 0.160, rz = 0.206, ox = -0.004, oz = 0.0, col = hem},    // parka snow-skirt over waist
-		{y = 0.04,  rx = 0.164, rz = 0.208, ox = 0.002,  oz = 0.0, col = jacket}, // parka lower hem
-		{y = 0.15,  rx = 0.156, rz = 0.196, ox = 0.008,  oz = 0.0, col = jacket}, // tailored waist
-		{y = 0.28,  rx = 0.174, rz = 0.218, ox = 0.018,  oz = 0.0, col = jacket}, // puffed ribcage/chest
-		{y = 0.41,  rx = 0.178, rz = 0.244, ox = 0.014,  oz = 0.0, col = yoke},   // broad shoulders
-		{y = 0.50,  rx = 0.148, rz = 0.216, ox = 0.004,  oz = 0.0, col = yoke},   // trapezius slope
-		{y = 0.55,  rx = 0.096, rz = 0.106, ox = 0.000,  oz = 0.0, col = hem},    // jacket collar
-		{y = 0.59,  rx = 0.078, rz = 0.084, ox = 0.000,  oz = 0.0, col = hem},
-	}
-	mb_loft(&mb, rings[:], 10, 0.025, 431)
-	// Front zipper placket (+X), flush with parka chest contour
-	mb_box(&mb, v3(0.164, 0.05, 0.0), 0.024, 0.36, 0.036, hem)
-	// Sculpted alpine backpack on the back (-X)
-	mb_box(&mb, v3(-0.21, 0.10, 0.0), 0.16, 0.38, 0.28, pack)
-	mb_box(&mb, v3(-0.28, 0.14, 0.0), 0.06, 0.16, 0.22, pack_trim)
-	mb_prism(&mb, v3(-0.21, 0.48, 0.0), 0.06, 0.06, 0.06, 6, math.Turns(0.0), pack_trim, 0.02, 435)
-	return mb_upload(&mb)
-}
-
-// Sculpted stop-motion head facing +X (same forward axis as chest and boots).
-build_rider_head_mesh :: proc() -> rl.Mesh {
-	mb: Mesh_Builder
-	skin := oklch_color(0.84, 0.14, math.Turns(0.26))
-	cap := oklch_color(0.52, 0.20, math.Turns(0.72))
-	brim := oklch_color(0.62, 0.18, math.Turns(0.42))
-	lens := oklch_color(0.68, 0.22, math.Turns(0.92))
-	strap := rl.Color{32, 34, 42, 255}
-	rings := [6]Loft_Ring{
-		{y = 0.00, rx = 0.068, rz = 0.068, ox = 0.00,  oz = 0.0, col = skin},
-		{y = 0.06, rx = 0.118, rz = 0.108, ox = 0.018, oz = 0.0, col = skin},
-		{y = 0.15, rx = 0.132, rz = 0.122, ox = 0.010, oz = 0.0, col = skin},
-		{y = 0.24, rx = 0.136, rz = 0.126, ox = 0.000, oz = 0.0, col = cap},
-		{y = 0.32, rx = 0.112, rz = 0.106, ox = -0.01, oz = 0.0, col = cap},
-		{y = 0.37, rx = 0.036, rz = 0.036, ox = -0.01, oz = 0.0, col = cap},
-	}
-	mb_loft(&mb, rings[:], 10, 0.024, 441)
-	// Clay nose + oversized ski goggles + cap brim facing +X
-	mb_box(&mb, v3(0.136, 0.135, 0.0), 0.044, 0.036, 0.036, skin)
-	mb_box(&mb, v3(0.122, 0.168, 0.0), 0.065, 0.088, 0.215, strap)
-	mb_box(&mb, v3(0.144, 0.174, 0.0), 0.036, 0.068, 0.188, lens)
-	mb_box(&mb, v3(0.000, 0.182, 0.0), 0.255, 0.044, 0.255, strap)
-	mb_box(&mb, v3(0.152, 0.244, 0.0), 0.145, 0.032, 0.215, brim)
-	mb_clay_ball(&mb, v3(-0.01, 0.39, 0.0), 0.044, oklch_color(0.84, 0.17, math.Turns(0.24)), 449)
-	return mb_upload(&mb)
-}
-
-build_rider_upper_arm_mesh :: proc() -> rl.Mesh {
-	mb: Mesh_Builder
-	sleeve := oklch_color(0.55, 0.18, math.Turns(0.68))
-	skin := oklch_color(0.84, 0.14, math.Turns(0.26))
-	rings := [5]Loft_Ring{
-		{y = -0.02, rx = 0.088, rz = 0.088, ox = 0.0, oz = 0.0, col = sleeve},
-		{y = 0.10,  rx = 0.080, rz = 0.078, ox = 0.0, oz = 0.0, col = sleeve},
-		{y = 0.18,  rx = 0.068, rz = 0.068, ox = 0.0, oz = 0.0, col = skin},
-		{y = 0.26,  rx = 0.062, rz = 0.062, ox = 0.0, oz = 0.0, col = skin},
-		{y = 0.31,  rx = 0.056, rz = 0.056, ox = 0.0, oz = 0.0, col = skin},
-	}
-	mb_loft(&mb, rings[:], 8, 0.028, 451)
-	mb_clay_ball(&mb, v3(0, 0.30, 0), 0.056, skin, 455) // seamless clay elbow cap
-	return mb_upload(&mb)
-}
-
-build_rider_forearm_mesh :: proc() -> rl.Mesh {
-	mb: Mesh_Builder
-	skin := oklch_color(0.84, 0.14, math.Turns(0.26))
-	band := oklch_color(0.58, 0.18, math.Turns(0.41))
-	rings := [5]Loft_Ring{
-		{y = 0.00, rx = 0.058, rz = 0.058, ox = 0.0, oz = 0.0, col = skin},
-		{y = 0.12, rx = 0.052, rz = 0.052, ox = 0.0, oz = 0.0, col = skin},
-		{y = 0.20, rx = 0.054, rz = 0.054, ox = 0.0, oz = 0.0, col = band},
-		{y = 0.24, rx = 0.050, rz = 0.050, ox = 0.0, oz = 0.0, col = band},
-		{y = 0.27, rx = 0.044, rz = 0.044, ox = 0.0, oz = 0.0, col = skin},
-	}
-	mb_loft(&mb, rings[:], 8, 0.03, 461)
-	return mb_upload(&mb)
-}
-
-build_rider_hand_mesh :: proc() -> rl.Mesh {
-	mb: Mesh_Builder
-	glove := rl.Color{46, 52, 66, 255}
-	trim := oklch_color(0.76, 0.20, math.Turns(0.09))
-	mb_box(&mb, v3(0.0, 0.00, 0.0), 0.085, 0.095, 0.075, glove)
-	mb_box(&mb, v3(0.045, 0.02, 0.025), 0.045, 0.055, 0.04, trim)
 	return mb_upload(&mb)
 }
 
@@ -696,6 +543,8 @@ load_world_models :: proc() {
 	world_meshes[.Lift_Cabin] = build_lift_cabin_mesh()
 	world_meshes[.Boost_Ring] = build_boost_ring_mesh()
 	world_meshes[.Signpost] = build_signpost_mesh()
+	world_meshes[.Festival_Arch] = build_festival_arch_mesh()
+	world_meshes[.Rock_Arch] = build_rock_arch_mesh()
 
 	world_prop_material = rl.LoadMaterialDefault()
 	world_prop_material.shader = fog_shader
