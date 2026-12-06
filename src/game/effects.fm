@@ -21,7 +21,8 @@ tricks_landed: int
 tricks_crashed: int
 slowmo_enabled: bool
 
-particles: [MAX_PARTICLES]Particle
+// Structure-of-Arrays particle pool (Formula #soa) for cache-friendly updates.
+particles: #soa[MAX_PARTICLES]Particle
 particle_index: int
 snow_particles: [SNOW_COUNT]rl.Vector3
 speed_lines: [SPEED_LINE_COUNT]Speed_Line
@@ -51,9 +52,9 @@ trigger_flash :: proc "contextless" (color: rl.Color, amount: f32) {
 }
 
 spawn_particle :: proc "contextless" (pos: rl.Vector3, vel: rl.Vector3, life: f32, size: f32, color: rl.Color) {
-	q := &particles[particle_index]
+	idx := particle_index
 	particle_index = (particle_index + 1) % MAX_PARTICLES
-	q^ = Particle{
+	particles[idx] = Particle{
 		pos      = pos,
 		vel      = vel,
 		life     = life,

@@ -173,6 +173,7 @@ read_input :: proc() -> Input {
 		up_pressed = rl.IsKeyPressed(rl.KEY_SPACE),
 		boost      = rl.IsKeyDown(rl.KEY_LEFT_SHIFT) || rl.IsKeyDown(rl.KEY_RIGHT_SHIFT),
 		drift      = rl.IsKeyDown(rl.KEY_LEFT_CONTROL) || rl.IsKeyDown(rl.KEY_RIGHT_CONTROL),
+		darkslide  = rl.IsKeyDown(rl.KEY_E),
 		grab_h     = rl.IsKeyDown(rl.KEY_LEFT),
 		grab_j     = rl.IsKeyDown(rl.KEY_DOWN),
 		k_pressed  = rl.IsKeyPressed(rl.KEY_UP),
@@ -272,11 +273,10 @@ update_effects :: proc "contextless" (dt: f32, running: bool) {
 	for i in 0 ..< MAX_POPUPS do popups[i].life -= dt
 	split_show_timer -= dt
 	for i in 0 ..< MAX_PARTICLES {
-		q := &particles[i]
-		if q.life <= 0.0 do continue
-		q.life -= dt
-		q.vel.y -= 12.0 * dt
-		q.pos = v3_add(q.pos, v3_scale(q.vel, dt))
+		if particles[i].life <= 0.0 do continue
+		particles[i].life -= dt
+		particles[i].vel.y -= 12.0 * dt
+		particles[i].pos = v3_add(particles[i].pos, v3_scale(particles[i].vel, dt))
 	}
 
 	fwd := v3_norm(v3_sub(game_camera.target, game_camera.position))
@@ -468,7 +468,13 @@ draw_hud :: proc() {
 	for i in i32(1) ..< 4 do rl.DrawRectangle(bx + bw * i / 4 - 1, by, 2, 18, rl.Color{0, 0, 0, 120})
 	draw_text_shadow("BOOST [MAJ]", bx, by - 22, 18, rl.WHITE)
 
-	if player_state.drift {
+	if player_state.grinding {
+		label := "DARKSLIDE RAIL !" if player_state.darkslide else "GRIND 50-50"
+		col := rl.Color{255, 110, 40, 255} if player_state.darkslide else rl.Color{255, 220, 80, 255}
+		draw_text_shadow(label, bx + bw - measure_text_f(label, 18), by - 22, 18, col)
+	} else if player_state.darkslide {
+		draw_text_shadow("DARKSLIDE +CHARGE", bx + bw - measure_text_f("DARKSLIDE +CHARGE", 18), by - 22, 18, rl.Color{255, 120, 45, 255})
+	} else if player_state.drift {
 		charging := !player_state.boosting && player_state.drift_time > 0.35
 		label := "DRIFT - CHARGE" if charging else "DRIFT"
 		draw_text_shadow(label, bx + bw - measure_text_f(label, 18), by - 22, 18, rl.Color{255, 200, 60, 255} if charging else rl.Color{200, 180, 140, 255})
@@ -628,8 +634,8 @@ draw_menu :: proc() {
 	draw_text_f("Contrôles", px + 24, py + 14, 22, rl.Color{255, 200, 80, 255})
 	Key_Pair :: struct { keys: string, what: string }
 	ctl := [6]Key_Pair{
-		{"Q D", "tourner"}, {"Espace", "sauter (ollie)"}, {"S", "position aéro, collé au sol"},
-		{"Ctrl", "drift : charge le boost"}, {"Maj", "boost"}, {"R", "recommencer"},
+		{"Q D", "tourner"}, {"Espace", "sauter (ollie)"}, {"E", "darkslide (neige & rails)"},
+		{"Ctrl", "drift : charge le boost"}, {"Maj", "boost"}, {"F2", "stop-motion 12 i/s"},
 	}
 	for i in 0 ..< 6 {
 		cx := px + 24 + i32((i % 2) * 460)
@@ -638,19 +644,20 @@ draw_menu :: proc() {
 		draw_text_f(ctl[i].what, cx + kw + 14, cy + 6, 22, rl.WHITE)
 	}
 
-	nav := [5]Key_Pair{
-		{"Entrée", "jouer"}, {"T", "tricks et figures"}, {"Tab", "replays"}, {"N", "mes niveaux"}, {"Échap", "quitter"},
+	nav := [6]Key_Pair{
+		{"Entrée", "jouer"}, {"M", "montagne"}, {"T", "tricks"}, {"Tab", "replays"}, {"N", "niveaux"}, {"Échap", "quitter"},
 	}
 	tot: i32 = 0
-	for i in 0 ..< 5 {
-		tot += draw_key_sequence(nav[i].keys, 0, 0, 34, false) + 12 + measure_text_f(nav[i].what, 22) + 40
+	for i in 0 ..< 6 {
+		tot += draw_key_sequence(nav[i].keys, 0, 0, 34, false) + 10 + measure_text_f(nav[i].what, 20) + 28
 	}
-	nx := w / 2 - (tot - 40) / 2
+	nx := w / 2 - (tot - 28) / 2
 	ny := hh - 62
-	for i in 0 ..< 5 {
-		nx += draw_key_sequence(nav[i].keys, nx, ny, 34, true) + 12
-		draw_text_f(nav[i].what, nx, ny + 6, 22, rl.Color{255, 200, 80, 255} if i == 1 else rl.WHITE)
-		nx += measure_text_f(nav[i].what, 22) + 40
+	for i in 0 ..< 6 {
+		nx += draw_key_sequence(nav[i].keys, nx, ny, 34, true) + 10
+		col := rl.Color{110, 245, 195, 255} if i == 1 else (rl.Color{255, 200, 80, 255} if i == 2 else rl.WHITE)
+		draw_text_f(nav[i].what, nx, ny + 6, 20, col)
+		nx += measure_text_f(nav[i].what, 20) + 28
 	}
 }
 

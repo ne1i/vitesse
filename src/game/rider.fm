@@ -1,31 +1,14 @@
 #module game
 
-// Articulated 3D rider: native parser for Blender-generated rider_model.h,
-// embedded pixel-art texture atlas, half-Lambert + fog shader, 2-bone IK, and animation.
+// Sculpted stop-motion anatomical rider with 2-bone IK limbs, darkslide board flip
+// (math.HALF_TURN), 5-segment flapping scarf, and 12 fps stop-motion pose quantization.
 
-#import "std:collections"
 #import "std:math"
-#import "std:os"
-#import "std:strings"
-#import "std:text/strconv"
 rl :: #import "../raylib"
 
-RIDER_MODEL_HEADER :: #load("../../rider_model.h")
-RIDER_ATLAS_PNG    :: #load("../../assets/rider_atlas.png")
-
-RIDER_PART_SYMBOLS :: [Rider_Part]string{
-	.Board    = "RP_BOARD",
-	.Shoe     = "RP_SHOE",
-	.Shin     = "RP_SHIN",
-	.Thigh    = "RP_THIGH",
-	.Pelvis   = "RP_PELVIS",
-	.Torso    = "RP_TORSO",
-	.Tank     = "RP_TANK",
-	.Head     = "RP_HEAD",
-	.UpperArm = "RP_UPPERARM",
-	.Forearm  = "RP_FOREARM",
-	.Hand     = "RP_HAND",
-}
+rider_meshes: [Rider_Part]rl.Mesh
+rider_material: rl.Material
+rider_loaded: bool
 
 rig_shin:      f32 = 0.440
 rig_thigh:     f32 = 0.440
@@ -33,205 +16,32 @@ rig_upper_arm: f32 = 0.290
 rig_forearm:   f32 = 0.260
 rig_torso:     f32 = 0.560
 
-rider_meshes:   [Rider_Part]rl.Mesh
-rider_material: rl.Material
-rider_shader:   rl.Shader
-rider_texture:  rl.Texture2D
-rider_loaded:   bool
-loc_rider_view: i32
-loc_rider_fogc: i32
-loc_rider_fogd: i32
-
-v3 :: proc "contextless" (x: f32, y: f32, z: f32) -> rl.Vector3 {
-	return rl.Vector3{x, y, z}
-}
-
-@(private)
-parse_header_define_f32 :: proc "contextless" (source: string, macro_name: string, fallback: f32) -> f32 {
-	idx := strings.index(source, macro_name)
-	if idx < 0 do return fallback
-	rest := source[idx + len(macro_name):]
-	bytes := transmute([]u8)rest
-	pos := 0
-	for pos < len(bytes) && (bytes[pos] == ' ' || bytes[pos] == '\t') do pos += 1
-	start := pos
-	for pos < len(bytes) && bytes[pos] != 'f' && bytes[pos] != 'F' && bytes[pos] != '\n' && bytes[pos] != '\r' && bytes[pos] != ' ' {
-		pos += 1
-	}
-	parsed, ok := strconv.parse_f64(transmute(string)(bytes[start:pos]))
-	if !ok do return fallback
-	return f32(parsed)
-}
-
-@(private)
-find_array_body :: proc "contextless" (source: string, symbol: string) -> (body: string, ok: bool) {
-	idx := strings.index(source, symbol)
-	if idx < 0 do return "", false
-	rest := source[idx + len(symbol):]
-	open := strings.index_byte(rest, '{')
-	if open < 0 do return "", false
-	after_open := rest[open + 1:]
-	close := strings.index_byte(after_open, '}')
-	if close < 0 do return "", false
-	return after_open[:close], true
-}
-
-@(private)
-parse_f32_array :: proc(body: string, out: ^collections.Array(f32)) {
-	bytes := transmute([]u8)body
-	cursor := 0
-	for cursor < len(bytes) {
-		for cursor < len(bytes) {
-			ch := bytes[cursor]
-			if (ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.' do break
-			cursor += 1
-		}
-		if cursor >= len(bytes) do break
-		start := cursor
-		for cursor < len(bytes) {
-			ch := bytes[cursor]
-			if ch == ',' || ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == 'f' || ch == 'F' do break
-			cursor += 1
-		}
-		token := transmute(string)(bytes[start:cursor])
-		val, ok := strconv.parse_f64(token)
-		if ok {
-			_ = collections.append(out, f32(val))
-		}
-		if cursor < len(bytes) && (bytes[cursor] == 'f' || bytes[cursor] == 'F') do cursor += 1
-	}
-}
-
-@(private)
-parse_u16_array :: proc(body: string, out: ^collections.Array(u16)) {
-	bytes := transmute([]u8)body
-	cursor := 0
-	for cursor < len(bytes) {
-		for cursor < len(bytes) && !(bytes[cursor] >= '0' && bytes[cursor] <= '9') {
-			cursor += 1
-		}
-		if cursor >= len(bytes) do break
-		val: u32 = 0
-		for cursor < len(bytes) && bytes[cursor] >= '0' && bytes[cursor] <= '9' {
-			val = val * 10 + u32(bytes[cursor] - '0')
-			cursor += 1
-		}
-		_ = collections.append(out, u16(val))
-	}
-}
-
 load_rider :: proc() {
-	vs :: "#version 330\n" +
-		"in vec3 vertexPosition; in vec3 vertexNormal; in vec2 vertexTexCoord;\n" +
-		"uniform mat4 mvp; uniform mat4 matModel; uniform mat4 matNormal;\n" +
-		"out vec3 wPos; out vec2 uv; out float light;\n" +
-		"void main(){ wPos=(matModel*vec4(vertexPosition,1.0)).xyz;\n" +
-		"  vec3 n=normalize((matNormal*vec4(vertexNormal,0.0)).xyz);\n" +
-		"  float h=dot(n, normalize(vec3(0.35,0.85,0.45)))*0.5+0.5;\n" +
-		"  light=0.40+0.72*h*h; uv=vertexTexCoord; gl_Position=mvp*vec4(vertexPosition,1.0); }\n"
-	fs :: "#version 330\n" +
-		"in vec3 wPos; in vec2 uv; in float light;\n" +
-		"uniform sampler2D texture0; uniform vec4 colDiffuse; uniform vec3 viewPos; uniform vec3 fogColor; uniform float fogDensity;\n" +
-		"out vec4 finalColor;\n" +
-		"void main(){\n" +
-		"  vec3 lit = texture(texture0, uv).rgb * light * colDiffuse.rgb;\n" +
-		"  float dist = length(wPos - viewPos); float fo = 1.0 - exp(-pow(dist * fogDensity, 2.0));\n" +
-		"  finalColor = vec4(mix(lit, fogColor, clamp(fo, 0.0, 1.0)), colDiffuse.a);\n" +
-		"}\n"
-
-	rider_shader = rl.LoadShaderFromMemory(to_cstring(vs), to_cstring(fs))
-
-	atlas_bytes: []u8 = RIDER_ATLAS_PNG
-	atlas_img := rl.LoadImageFromMemory(".png", &atlas_bytes[0], i32(len(atlas_bytes)))
-	rider_texture = rl.LoadTextureFromImage(atlas_img)
-	rl.UnloadImage(atlas_img)
-	rl.SetTextureFilter(rider_texture, rl.TEXTURE_FILTER_POINT)
-	rl.SetTextureWrap(rider_texture, rl.TEXTURE_WRAP_CLAMP)
-
-	loc_rider_view = rl.GetShaderLocation(rider_shader, "viewPos")
-	loc_rider_fogc = rl.GetShaderLocation(rider_shader, "fogColor")
-	loc_rider_fogd = rl.GetShaderLocation(rider_shader, "fogDensity")
-
-	header_bytes: []u8 = RIDER_MODEL_HEADER
-	header_text := string(header_bytes)
-	rig_shin = parse_header_define_f32(header_text, "#define RIG_SHIN", 0.440)
-	rig_thigh = parse_header_define_f32(header_text, "#define RIG_THIGH", 0.440)
-	rig_upper_arm = parse_header_define_f32(header_text, "#define RIG_UPPERARM", 0.290)
-	rig_forearm = parse_header_define_f32(header_text, "#define RIG_FOREARM", 0.260)
-	rig_torso = parse_header_define_f32(header_text, "#define RIG_TORSO", 0.560)
-
-	alloc := os.heap_allocator()
-	verts := collections.array_make(f32, 4096, alloc)
-	defer collections.destroy(&verts)
-	indices := collections.array_make(u16, 4096, alloc)
-	defer collections.destroy(&indices)
-
-	for idx in 0 ..< RIDER_PART_COUNT {
-		part := Rider_Part(idx)
-		sym := RIDER_PART_SYMBOLS[part]
-		v_sym_buf: [64]u8
-		i_sym_buf: [64]u8
-		v_len := copy_into_buffer(v_sym_buf[:], sym)
-		v_len += copy_into_buffer(v_sym_buf[v_len:], "_V[]")
-		i_len := copy_into_buffer(i_sym_buf[:], sym)
-		i_len += copy_into_buffer(i_sym_buf[i_len:], "_I[]")
-
-		collections.clear(&verts)
-		collections.clear(&indices)
-
-		v_body, v_ok := find_array_body(header_text, transmute(string)(v_sym_buf[:v_len]))
-		i_body, i_ok := find_array_body(header_text, transmute(string)(i_sym_buf[:i_len]))
-		if !v_ok || !i_ok do continue
-
-		parse_f32_array(v_body, &verts)
-		parse_u16_array(i_body, &indices)
-
-		v_slice := collections.to_slice(&verts)
-		i_slice := collections.to_slice(&indices)
-		nv := len(v_slice) / 8
-		ni := len(i_slice)
-
-		mesh: rl.Mesh
-		mesh.vertexCount = i32(nv)
-		mesh.triangleCount = i32(ni / 3)
-		mesh.vertices = ([^]f32)(rl.MemAlloc(u32(nv * 3 * size_of(f32))))
-		mesh.normals = ([^]f32)(rl.MemAlloc(u32(nv * 3 * size_of(f32))))
-		mesh.texcoords = ([^]f32)(rl.MemAlloc(u32(nv * 2 * size_of(f32))))
-		mesh.indices = ([^]u16)(rl.MemAlloc(u32(ni * size_of(u16))))
-
-		for k in 0 ..< nv {
-			base := k * 8
-			mesh.vertices[k * 3] = v_slice[base]
-			mesh.vertices[k * 3 + 1] = v_slice[base + 1]
-			mesh.vertices[k * 3 + 2] = v_slice[base + 2]
-			mesh.normals[k * 3] = v_slice[base + 3]
-			mesh.normals[k * 3 + 1] = v_slice[base + 4]
-			mesh.normals[k * 3 + 2] = v_slice[base + 5]
-			mesh.texcoords[k * 2] = v_slice[base + 6]
-			mesh.texcoords[k * 2 + 1] = v_slice[base + 7]
-		}
-		for k in 0 ..< ni {
-			mesh.indices[k] = i_slice[k]
-		}
-		rl.UploadMesh(&mesh, false)
-		rider_meshes[part] = mesh
-	}
+	if rider_loaded do return
+	rider_meshes[.Board] = build_rider_board_mesh()
+	rider_meshes[.Shoe] = build_rider_shoe_mesh()
+	rider_meshes[.Shin] = build_rider_shin_mesh()
+	rider_meshes[.Thigh] = build_rider_thigh_mesh()
+	rider_meshes[.Pelvis] = build_rider_pelvis_mesh()
+	rider_meshes[.Torso] = build_rider_torso_mesh()
+	rider_meshes[.Tank] = rider_meshes[.Torso]
+	rider_meshes[.Head] = build_rider_head_mesh()
+	rider_meshes[.UpperArm] = build_rider_upper_arm_mesh()
+	rider_meshes[.Forearm] = build_rider_forearm_mesh()
+	rider_meshes[.Hand] = build_rider_hand_mesh()
 
 	rider_material = rl.LoadMaterialDefault()
-	rider_material.shader = rider_shader
-	rider_material.maps[rl.MATERIAL_MAP_DIFFUSE].texture = rider_texture
+	rider_material.shader = fog_shader
 	rider_loaded = true
 }
 
 set_rider_fog :: proc(fog_color: rl.Vector3, density: f32) {
-	if !rider_loaded do return
-	fc := fog_color
-	fd := density
-	rl.SetShaderValue(rider_shader, loc_rider_fogc, &fc, rl.SHADER_UNIFORM_VEC3)
-	rl.SetShaderValue(rider_shader, loc_rider_fogd, &fd, rl.SHADER_UNIFORM_FLOAT)
+	// Rider uses fog_shader directly, so world fog uniforms apply automatically.
+	_ = fog_color
+	_ = density
 }
 
-matrix_bone :: proc "contextless" (a: rl.Vector3, b: rl.Vector3, hint: rl.Vector3, rest_len: f32, bulge: f32) -> rl.Matrix {
+matrix_bone :: proc "contextless" (a, b, hint: rl.Vector3, rest_len, bulge: f32) -> rl.Matrix {
 	y := v3_sub(b, a)
 	length := v3_len(y)
 	if length < 1e-4 {
@@ -260,7 +70,7 @@ matrix_at :: proc "contextless" (pos: rl.Vector3, yaw: f32) -> rl.Matrix {
 	return rl.matrix_multiply(rl.matrix_rotate_y(yaw), rl.matrix_translate(pos.x, pos.y, pos.z))
 }
 
-ik_two_bone :: proc "contextless" (a: rl.Vector3, c: rl.Vector3, l1: f32, l2: f32, hint: rl.Vector3) -> rl.Vector3 {
+ik_two_bone :: proc "contextless" (a, c: rl.Vector3, l1, l2: f32, hint: rl.Vector3) -> rl.Vector3 {
 	d := v3_sub(c, a)
 	dist := clamp_f32(v3_len(d), 0.05, l1 + l2 - 1e-3)
 	dn := v3_norm(d)
@@ -275,10 +85,9 @@ draw_rider_part :: proc(part: Rider_Part, transform: rl.Matrix, tint: rl.Color) 
 	rl.DrawMesh(rider_meshes[part], rider_material, transform)
 }
 
-draw_rider :: proc(pos: rl.Vector3, psi: f32, pitch: f32, lean: f32, pose_in: Pose, tint: rl.Color) {
+draw_rider :: proc(pos: rl.Vector3, psi, pitch, lean: f32, pose_in: Pose, tint: rl.Color) {
 	if !rider_loaded do return
 
-	// Quantize pose onto the 12 fps stop-motion clock while keeping physics/camera smooth.
 	pose := pose_in
 	sm_f := sm_frame(pose.t)
 	if stop_motion_enabled {
@@ -289,18 +98,18 @@ draw_rider :: proc(pos: rl.Vector3, psi: f32, pitch: f32, lean: f32, pose_in: Po
 		pose.air_k = sm_quant(pose.air_k, 6.0)
 		pose.tuck_k = sm_quant(pose.tuck_k, 6.0)
 		pose.boost_k = sm_quant(pose.boost_k, 6.0)
+		pose.darkslide_k = sm_quant(pose.darkslide_k, 6.0)
 		pose.steer = sm_quant(pose.steer, 6.0)
 		pose.spin = sm_quant(pose.spin, 1.0 / 15.0)
 		pose.flip = sm_quant(pose.flip, 1.0 / 15.0)
 	}
 
-	// Handmade claymation micro-jitter and volume-preserving squash-and-stretch.
 	jit_roll := sm_jitter(sm_f, 1) * 1.4
 	jit_pitch := sm_jitter(sm_f, 2) * 1.1
 	sq_vis := pose.squash * (1.35 if stop_motion_enabled else 1.0)
-	bulge_sq := clamp_f32(1.0 + sq_vis * 0.28, 0.86, 1.24)
+	bulge_sq := clamp_f32(1.0 + sq_vis * 0.26, 0.88, 1.22)
 
-	rl.rlPushMatrix()
+	scoped_matrix()
 	rl.rlTranslatef(pos.x, pos.y, pos.z)
 	rl.rlRotatef(psi / DEG_TO_RAD, 0, 1, 0)
 	rl.rlRotatef(-pitch / DEG_TO_RAD + jit_pitch, 1, 0, 0)
@@ -313,19 +122,31 @@ draw_rider :: proc(pos: rl.Vector3, psi: f32, pitch: f32, lean: f32, pose_in: Po
 	}
 	rl.rlTranslatef(0, -0.8, 0)
 
+	// Darkslide: board flips upside-down by math.HALF_TURN (180 deg) around its longitudinal Z axis!
+	ds := pose.darkslide_k
+	board_xform := rl.matrix_identity()
+	if ds > 0.01 {
+		board_turn := math.HALF_TURN * math.Turns(ds)
+		flip_rad := f32(board_turn) * f32(math.TAU)
+		board_xform = rl.matrix_multiply(
+			rl.matrix_rotate_z(flip_rad),
+			rl.matrix_translate(0.0, 0.08 * ds + 0.02 * fabs_f32(math.sin(pose.t * 24.0)) * ds, 0.0),
+		)
+	}
+	draw_rider_part(.Board, board_xform, tint)
+
 	g := pose.grab_blend
 	tk := pose.tuck_k
-	c := clamp_f32(pose.crouch + sq_vis, -0.25, 1.3)
-	hip_y := 1.00 - 0.30 * c - 0.30 * g
+	c := clamp_f32(pose.crouch + sq_vis + 0.22 * ds, -0.25, 1.35)
+	hip_y := 1.02 - 0.30 * c - 0.28 * g + 0.05 * ds
 	pel := v3(-0.04 - 0.05 * c - 0.04 * g, hip_y, 0)
-	draw_rider_part(.Board, rl.matrix_identity(), tint)
 
-	flut := 0.032 * clamp_f32(pose.speed / 60.0, 0, 1.6) + 0.042 * pose.air_k
+	flut := 0.024 * clamp_f32(pose.speed / 60.0, 0, 1.5) + 0.032 * pose.air_k
 	for s in 0 ..< 2 {
 		zs := f32(1.0) if s == 0 else f32(-1.0)
-		ank := v3(0.0, 0.17, 0.25 * zs)
-		hp := v3_add(pel, v3(0, 0, 0.10 * zs))
-		kn := ik_two_bone(hp, ank, rig_thigh, rig_shin, v3(1, 0, 0.25))
+		ank := v3(0.0, 0.17 + 0.06 * ds, 0.25 * zs)
+		hp := v3_add(pel, v3(0, -0.02, 0.12 * zs))
+		kn := ik_two_bone(hp, ank, rig_thigh, rig_shin, v3(1, 0, 0.28 * zs))
 		draw_rider_part(.Shoe, matrix_at(ank, f32(-0.22) if zs > 0.0 else f32(0.12)), tint)
 		w1 := bulge_sq * (1.0 + flut * math.sin(pose.t * 23.0 + f32(s) * 1.7))
 		w2 := bulge_sq * (1.0 + flut * 0.8 * math.sin(pose.t * 19.0 + f32(s) * 2.9 + 1.0))
@@ -337,11 +158,10 @@ draw_rider :: proc(pos: rl.Vector3, psi: f32, pitch: f32, lean: f32, pose_in: Po
 	tdir := v3(math.sin(bend), math.cos(bend), 0)
 	thint := v3(math.cos(f32(0.35)), 0, math.sin(f32(0.35)))
 	pup := v3_norm(v3_lerp(v3(0, 1, 0), tdir, 0.35))
-	draw_rider_part(.Pelvis, matrix_bone(pel, v3_add(pel, v3_scale(pup, 0.2)), v3(1, 0, 0), 0.2, bulge_sq), tint)
+	draw_rider_part(.Pelvis, matrix_bone(pel, v3_add(pel, v3_scale(pup, 0.24)), v3(1, 0, 0), 0.24, bulge_sq), tint)
 	neck := v3_add(pel, v3_scale(tdir, rig_torso))
 	mtorso := matrix_bone(pel, neck, thint, rig_torso, bulge_sq)
 	draw_rider_part(.Torso, mtorso, tint)
-	draw_rider_part(.Tank, mtorso, tint)
 	tx := v3_norm(v3_sub(thint, v3_scale(tdir, v3_dot(thint, tdir))))
 	tz := v3_cross(tx, tdir)
 
@@ -350,7 +170,7 @@ draw_rider :: proc(pos: rl.Vector3, psi: f32, pitch: f32, lean: f32, pose_in: Po
 	mh := rl.matrix_multiply(rl.matrix_multiply(rl.matrix_rotate_z(head_pitch), rl.matrix_rotate_y(head_yaw)), rl.matrix_translate(neck.x, neck.y, neck.z))
 	draw_rider_part(.Head, mh, tint)
 
-	// Articulated 5-segment stop-motion scarf streaming behind the rider's neck (-Z is downhill wake).
+	// Articulated 5-segment stop-motion scarf streaming behind the rider's neck (-Z wake).
 	if world_models_loaded && tint.a > 120 {
 		wind_k := clamp_f32(pose.speed / 35.0, 0.35, 1.6)
 		seg_pos := v3_add(neck, v3(-0.10, -0.02, -0.10))
@@ -362,8 +182,7 @@ draw_rider :: proc(pos: rl.Vector3, psi: f32, pitch: f32, lean: f32, pose_in: Po
 			seg_pitch := 0.10 * wind_k + math.sin(pose.t * 14.0 - f_seg * 1.2) * 0.28 * wind_k
 			sc_w := 1.05 - f_seg * 0.10
 			scarf_col := rl.Color{242, 62, 42, tint.a} if (seg % 2) == 0 else rl.Color{255, 212, 58, tint.a}
-			m_scarf := prop_matrix(seg_pos, seg_yaw, seg_pitch, 0.0, v3(sc_w, 1.0, 1.15))
-			draw_world_mesh(.Scarf_Link, m_scarf, scarf_col)
+			draw_world_mesh(.Scarf_Link, prop_matrix(seg_pos, seg_yaw, seg_pitch, 0.0, v3(sc_w, 1.0, 1.15)), scarf_col)
 			seg_pos = v3_add(seg_pos, v3(-0.04 + wave_x * 0.30, 0.025 * wind_k + wave_y * 0.35, -0.22))
 		}
 	}
@@ -372,13 +191,15 @@ draw_rider :: proc(pos: rl.Vector3, psi: f32, pitch: f32, lean: f32, pose_in: Po
 	sway := math.sin(pose.t * 2.1) * 0.025
 	for s in 0 ..< 2 {
 		zs := f32(1.0) if s == 0 else f32(-1.0)
-		sh := v3_add(chest, v3_scale(tz, 0.19 * zs))
+		sh := v3_add(chest, v3_scale(tz, 0.21 * zs))
 		ride := v3(0.16, -0.34 + 0.06 * pose.steer, 0.20) if s == 0 else v3(0.06, -0.36 - 0.06 * pose.steer, -0.18)
-		air := v3(0.05, -0.08, 0.42 * zs)
+		air := v3(0.05, -0.08, 0.44 * zs)
+		dark_arms := v3(0.02, -0.02, 0.48 * zs) // wide balancing arms during Darkslide!
 		tuck := v3(0.34, -0.30, -0.06 * zs)
 		boost := v3(-0.24, -0.30, 0.10 * zs)
 		off := v3_lerp(ride, air, pose.air_k)
-		off = v3_lerp(off, tuck, tk * (1.0 - pose.air_k))
+		off = v3_lerp(off, dark_arms, ds)
+		off = v3_lerp(off, tuck, tk * (1.0 - pose.air_k) * (1.0 - ds))
 		off = v3_lerp(off, boost, pose.boost_k * (1.0 - pose.air_k) * (1.0 - tk))
 		off.y += sway * zs + sm_jitter(sm_f, u32(10 + s)) * 0.018
 		off.z += sway + sm_jitter(sm_f, u32(14 + s)) * 0.016
@@ -398,7 +219,6 @@ draw_rider :: proc(pos: rl.Vector3, psi: f32, pitch: f32, lean: f32, pose_in: Po
 		draw_rider_part(.Forearm, matrix_bone(el, wr, v3(1, 0, 0), rig_forearm, 1.0), tint)
 		draw_rider_part(.Hand, matrix_bone(wr, v3_add(wr, v3_scale(fd, 0.1)), v3(0, 0, zs), 0.1, 1.0), tint)
 	}
-	rl.rlPopMatrix()
 }
 
 animate_player :: proc "contextless" (p: ^Player, dt: f32) {
@@ -407,6 +227,7 @@ animate_player :: proc "contextless" (p: ^Player, dt: f32) {
 	p.air_k += ((f32(1.0) if air else f32(0.0)) - p.air_k) * fmin_f32(1.0, dt * 7.0)
 	p.tuck_k += ((f32(1.0) if p.tuck else f32(0.0)) - p.tuck_k) * fmin_f32(1.0, dt * 9.0)
 	p.boost_k += ((f32(1.0) if p.boosting else f32(0.0)) - p.boost_k) * fmin_f32(1.0, dt * 7.0)
+	p.darkslide_k += ((f32(1.0) if p.darkslide else f32(0.0)) - p.darkslide_k) * fmin_f32(1.0, dt * 11.0)
 	sa := -110.0 * p.squash - 15.0 * p.squash_v
 	p.squash_v += sa * dt
 	p.squash += p.squash_v * dt
@@ -415,19 +236,20 @@ animate_player :: proc "contextless" (p: ^Player, dt: f32) {
 
 player_pose :: proc "contextless" (p: ^Player) -> Pose {
 	return Pose{
-		crouch     = p.crouch,
-		grab_blend = p.grab_blend,
-		grab       = p.grab_vis,
-		tuck       = p.tuck,
-		spin       = p.spin_vis,
-		flip       = p.flip_vis,
-		flip_diag  = p.flip_diag,
-		squash     = p.squash,
-		t          = p.anim_t,
-		speed      = player_speed(p),
-		steer      = p.steer,
-		air_k      = p.air_k,
-		tuck_k     = p.tuck_k,
-		boost_k    = p.boost_k,
+		crouch      = p.crouch,
+		grab_blend  = p.grab_blend,
+		grab        = p.grab_vis,
+		tuck        = p.tuck,
+		spin        = p.spin_vis,
+		flip        = p.flip_vis,
+		flip_diag   = p.flip_diag,
+		squash      = p.squash,
+		t           = p.anim_t,
+		speed       = player_speed(p),
+		steer       = p.steer,
+		air_k       = p.air_k,
+		tuck_k      = p.tuck_k,
+		boost_k     = p.boost_k,
+		darkslide_k = p.darkslide_k,
 	}
 }

@@ -14,11 +14,23 @@ Les fichiers de `src/game/` partagent le même espace de noms `#module game` mai
 - `types.fm` : constantes, énumérations typées (`Theme_Kind`, `Decor_Kind`, `Screen_State`, etc.), ensembles de bits (`Replay_Flags`) et structures d'état regroupées.
 - `math_helpers.fm` : générateur pseudo-aléatoire déterministe (`Rng`), raccourcis vectoriels (`v3_*`), flux binaires petit-boutiste polymorphes (`Byte_Reader` / `Byte_Writer`), utilitaires UTF-8 et `cstring` sur arène de trame.
 - `track.fm`, `tracks.fm` : piste échantillonnée, table des 6 thèmes `[Theme_Kind]Theme` (`Snow`, `Canyon`, `Sky`, `Neon`, `Volcan`, `Glacier`), table unique `OFFICIAL_TRACKS` des 9 pistes officielles et maillage GPU.
-- `models.fm` : maillages 3D procéduraux à facettes (ombrage plat cuit par face en couleurs de sommet), compilés une fois au démarrage sur GPU et rendus avec `fog_shader` : sapin enneigé à étages, rocher taillé, cactus nervuré, grappe de cristaux, pic volcanique à cœur de lave, flèche de glace, bonhomme de neige articulé, éolienne, lanterne céleste, tour égaliseur néon, geyser magmatique, obélisque glacé et fanions de porte.
+- `models.fm` : maillages 3D procéduraux à facettes sculptés par extrusion multi-anneaux (`mb_loft`) avec palettes perceptuelles OKLCH (`std:media/color`) et ombrage plat cuit par face, compilés une fois sur GPU et rendus avec `fog_shader` : personnage anatomique stop-motion (bassin/hanches sculptés, cuisses fuselées avec genouillères, tibias évasés sur bottes articulées, veste à capuche/sac à dos, casque/lunettes, planche double spatule à semelle darkslide), chalets alpins, pylônes et télécabines animées, anneaux aériens de boost, rails 3D, sapins enneigés, rochers taillés, cactus fleuris, bonhommes de neige, éoliennes, lanternes, pics de lave, flèches de glace et tours égaliseurs.
+- `mountain.fm` : mode monde ouvert « Mont Vitesse » (giga montagne 2400 × 2400 m sur champ de hauteur continu avec 3 grandes lignes interconnectées — Crête des Sapins, Parc des Figures, Couloir Extrême — plus hors-piste libre à 360°). Utilise `std:math` (`Turns`, `smooth_step`), `std:geometry` (`Vec3`, `Quat`, `Aabb3`), `std:media/color` (palette d'altitude OKLCH précalculée par `#run`), `std:random` (`Xoshiro256++`) et la machine d'états `Ride_Stance :: union #no_nil { Carving, Airborne, Grinding, Darksliding }`.
 - `level.fm` : modèle, validation, quantification, sérialisation, lecture tolérante et empreinte FNV-1a des niveaux `.vniv`.
-- `effects.fm`, `player.fm`, `save.fm`, `audio.fm` : particules/popups, physique et figures à pas fixe, fantômes `.sav` et synthèse audio du vent sans verrou (`Atomic(u32)`).
-- `rider.fm`, `world.fm`, `hud.fm` : modèle du personnage (`#load("../../rider_model.h")` et `#load("../../assets/rider_atlas.png")`), écharpe articulée à 5 segments et horloge d'animation stop-motion à 12 i/s (bascule `F2`, physique et caméra fluides à 240 Hz), rendu 3D, ciel, primitives d'interface partagées et HUD.
-- `replay.fm`, `tricks_screen.fm`, `levels_screen.fm`, `editor.fm`, `updater.fm`, `app.fm` : replays `.vrep` v1-v4, démos 3D des figures, gestionnaire de niveaux, éditeur 3D en deux passes, mise à jour en arrière-plan (`std:threads`) et boucle principale.
+- `effects.fm`, `player.fm`, `save.fm`, `audio.fm` : particules `#soa[MAX_PARTICLES]Particle` et popups, physique et figures à pas fixe (avec **Darkslide** `E`, rails 3D et anneaux aériens), fantômes `.sav` et synthèse audio du vent sans verrou (`Atomic(u32)`).
+- `rider.fm`, `world.fm`, `hud.fm` : squelette IK 2-os du personnage sculpté avec bascule de planche `HALF_TURN` en darkslide, écharpe articulée à 5 segments, macro hygiénique `#expand` `scoped_matrix`, horloge stop-motion à 12 i/s (`F2`), rendu 3D, ciel, minicarte monde ouvert et HUD.
+- `replay.fm`, `tricks_screen.fm`, `levels_screen.fm`, `editor.fm`, `updater.fm`, `app.fm` : replays `.vrep` v1-v4, démos 3D des figures, gestionnaire de niveaux, éditeur 3D en deux passes, mise à jour en arrière-plan (`std:threads`), capture vidéo MP4 (`VITESSE_DEMO_VIDEO`) et boucle principale.
+
+## Vitrine Formula et fonctionnalités du langage
+
+Le projet exploite directement les forces de Formula et de sa bibliothèque standard :
+
+- **Angles en tours (`std:math.Turns`)** : orientation libre sur la montagne, inversion de planche en darkslide (`math.HALF_TURN`), rotations de figures et d'accessoires stop-motion.
+- **Géométrie 3D (`std:geometry`)** : vecteurs `Vec3`, quaternions `quat_from_axis_turns`, boîtes englobantes `Aabb3` pour les rails et anneaux.
+- **Couleur perceptuelle (`std:media/color`)** : palettes OKLCH/OKLab précalculées à la compilation via `#run` (`MOUNTAIN_PALETTE :: #run ...`).
+- **Aléatoire explicite (`std:random`)** : générateur `Xoshiro256++` sans état global pour le placement déterministe des forêts, chalets, rails et tremplins.
+- **Machine d'états typée (`union #no_nil`)** : `Ride_Stance` regroupe `Carving`, `Airborne`, `Grinding` et `Darksliding` avec filtrage exhaustif par motif (`switch s in stance`).
+- **Mémoire orientée données (`#soa`) et macros (`#expand`)** : particules en Structure-of-Arrays `#soa[MAX_PARTICLES]Particle` et macro hygiénique `scoped_matrix` garantissant l'appariement `rlPushMatrix` / `rlPopMatrix`.
 
 ## Animation style stop-motion
 

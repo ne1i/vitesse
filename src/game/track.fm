@@ -261,6 +261,31 @@ builder_pad :: proc "contextless" (s: f32, x: f32) {
 	builder_add_object(.Pad, s, x, 1.8)
 }
 
+builder_rail :: proc "contextless" (s, x, length, height: f32) {
+	if track_state.object_count >= MAX_OBJECTS do return
+	track_state.objects[track_state.object_count] = Track_Object{
+		kind   = .Rail,
+		s      = s,
+		x      = x,
+		radius = 1.4,
+		length = length,
+		height = height,
+	}
+	track_state.object_count += 1
+}
+
+builder_ring :: proc "contextless" (s, x, height: f32) {
+	if track_state.object_count >= MAX_OBJECTS do return
+	track_state.objects[track_state.object_count] = Track_Object{
+		kind   = .Ring,
+		s      = s,
+		x      = x,
+		radius = 3.8,
+		height = height,
+	}
+	track_state.object_count += 1
+}
+
 builder_rock :: proc "contextless" (s: f32, x: f32, radius: f32) {
 	builder_add_object(.Rock, s, x, radius)
 }

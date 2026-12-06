@@ -145,11 +145,8 @@ run_flyover_capture :: proc(fly_dir: string) {
 			rw, rh := rl.GetRenderWidth(), rl.GetRenderHeight()
 			px := rl.rlReadScreenPixels(rw, rh)
 			if px != nil {
-				row_bytes := int(rw) * 4
 				raw := transmute([^]u8)px
-				for y := int(rh) - 1; y >= 0; y -= 1 {
-					_, _ = os.write(ff_write, raw[y * row_bytes : (y + 1) * row_bytes])
-				}
+				_, _ = os.write(ff_write, raw[:int(rw) * int(rh) * 4])
 				rl.MemFree(rawptr(px))
 			}
 		}
@@ -164,23 +161,23 @@ run_flyover_capture :: proc(fly_dir: string) {
 
 run_rider_capture :: proc(rider_shot: string) {
 	rt := rl.LoadRenderTexture(720, 900)
-	Rider_View :: struct { name: string, pos: rl.Vector3, ty: f32, fov: f32 }
-	views := [6]Rider_View{
-		{"face", {2.9, 1.3, 1.5}, 0.75, 39.6},
-		{"profil", {0.1, 1.0, 3.3}, 0.75, 39.6},
-		{"dos", {-2.2, 1.6, -2.6}, 0.75, 39.6},
-		{"tete", {1.3, 1.65, 0.9}, 1.45, 23.9},
-		{"pieds", {1.0, 0.5, 1.1}, 0.15, 33.4},
-		{"loin", {7.0, 3.0, 3.5}, 0.75, 39.6},
+	Rider_View :: struct { name: string, pos: rl.Vector3, ty: f32, fov: f32, darkslide: f32 }
+	views := [7]Rider_View{
+		{"face", {2.9, 1.3, 1.5}, 0.75, 39.6, 0.0},
+		{"profil", {0.1, 1.0, 3.3}, 0.75, 39.6, 0.0},
+		{"dos", {-2.2, 1.6, -2.6}, 0.75, 39.6, 0.0},
+		{"tete", {1.3, 1.65, 0.9}, 1.45, 23.9, 0.0},
+		{"pieds", {1.0, 0.5, 1.1}, 0.15, 33.4, 0.0},
+		{"loin", {7.0, 3.0, 3.5}, 0.75, 39.6, 0.0},
+		{"darkslide", {2.6, 0.95, 1.8}, 0.72, 39.6, 1.0},
 	}
-	ps := Pose{crouch = 0.25, speed = 38.0, t = 0.5}
 	set_rider_fog(v3(0.55, 0.65, 0.8), 0.0)
 	zero_fog := f32(0.0)
 	rl.SetShaderValue(fog_shader, loc_fog_density, &zero_fog, rl.SHADER_UNIFORM_FLOAT)
 	for v in views {
 		reset_frame_arena()
+		ps := Pose{crouch = 0.25, speed = 38.0, t = 0.5, darkslide_k = v.darkslide}
 		c := rl.Camera3D{v.pos, v3(0, v.ty, 0), v3(0, 1, 0), v.fov, rl.CAMERA_PERSPECTIVE}
-		rl.SetShaderValue(rider_shader, loc_rider_view, &c.position, rl.SHADER_UNIFORM_VEC3)
 		rl.SetShaderValue(fog_shader, loc_view_pos, &c.position, rl.SHADER_UNIFORM_VEC3)
 		rl.BeginTextureMode(rt)
 		rl.ClearBackground(rl.Color{140, 166, 204, 255})
@@ -204,13 +201,132 @@ run_menu_capture :: proc(menu_shot: string) {
 	rl.ClearBackground(current_theme().fog)
 	draw_sky()
 	rl.SetShaderValue(fog_shader, loc_view_pos, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
-	rl.SetShaderValue(rider_shader, loc_rider_view, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
 	rl.BeginMode3D(game_camera)
 	draw_world(menu_s, &player_state, false, false, 0.0)
 	rl.EndMode3D()
 	draw_menu()
 	rl.EndDrawing()
 	rl.TakeScreenshot(to_cstring(menu_shot))
+}
+
+// Records a deterministic 60 fps MP4 gameplay showcase of Mont Vitesse (Open World),
+// featuring the sculpted stop-motion rider, Darkslide on 3D rails, mega-kickers,
+// aerial boost rings, moving ski-lift gondolas, chalets, and snowmen.
+run_demo_video_capture :: proc(out_mp4: string) {
+	open_mountain_mode()
+	mountain_teleport(0)
+	stop_motion_enabled = true
+
+	ff_active := false
+	ff_proc: os.Process
+	ff_write: os.File
+	#if target.OS != .Windows {
+		r_pipe, w_pipe, p_err := os.pipe()
+		if p_err == .None {
+			size_arg := frame_format("{}x{}", rl.GetRenderWidth(), rl.GetRenderHeight())
+			cmd := [23]string{
+				"ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba",
+				"-s", size_arg, "-r", "60", "-i", "-", "-c:v", "libx264", "-preset", "fast",
+				"-crf", "19", "-pix_fmt", "yuv420p", out_mp4,
+			}
+			ph, s_err := os.process_start(os.Process_Desc{command = cmd[:], stdin = r_pipe})
+			_ = os.close(r_pipe)
+			if s_err == .None { ff_proc = ph; ff_write = w_pipe; ff_active = true }
+			else do _ = os.close(w_pipe)
+		}
+	}
+
+	snap_dir, has_snap_dir := os.lookup_env("VITESSE_DEMO_SNAPS")
+	defer if len(snap_dir) > 0 do memory.free(snap_dir, context.allocator)
+	if has_snap_dir && len(snap_dir) > 0 do _ = os.make_directory_all(snap_dir)
+
+	total_frames := parse_env_int("VITESSE_DEMO_FRAMES", 660) // 11 seconds at 60 fps
+	dt :: f32(1.0 / 60.0)
+	t_sim: f32 = 0.0
+	air_f := 0
+
+	for f in 0 ..< total_frames {
+		reset_frame_arena()
+		t_sim += dt
+
+		// AI Showcase choreography down Mont Vitesse Snowpark line:
+		// 1) Aim at twin summit rail (-6, z=96..138) -> ollie onto rail + DARKSLIDE!
+		// 2) Aim at Snowpark Mega-Kicker #1 (z=180) -> Backflip + 360 through Aerial Ring (z=224)!
+		// 3) Aim at Snowpark Rail #1 (z=272..314) -> DARKSLIDE RAIL!
+		// 4) Carve into Mega-Kicker #2 (z=390) + Snow Darkslide into the bowl!
+		z := mt_rider.pos.z
+		target_x := mt_park_trail_x(z + 20.0)
+		if z < 142.0 {
+			target_x = -6.0
+		} else if z > 240.0 && z < 322.0 {
+			target_x = mt_park_trail_x(z + 10.0) - 5.5
+		}
+
+		// Compute desired heading in Turns toward (target_x, z + 26)
+		aim_dx := target_x - mt_rider.pos.x
+		aim_dz := f32(26.0)
+		want_h := math.Turns(math.atan2(f64(aim_dx), f64(aim_dz)) / math.TAU)
+		dh := f32(want_h - mt_rider.heading)
+		for dh > 0.5 do dh -= 1.0
+		for dh < -0.5 do dh += 1.0
+
+		in_act: Input
+		in_act.left = dh > 0.008
+		in_act.right = dh < -0.008
+		in_act.boost = (z > 136.0 && z < 182.0) || (z > 335.0 && z < 392.0)
+
+		// Ollie onto Summit Rail and Snowpark Rail #1
+		if (z > 88.0 && z < 95.0 && !mt_rider.p.air) || (z > 266.0 && z < 273.0 && !mt_rider.p.air) {
+			in_act.up_pressed = true
+		}
+
+		// Hold DARKSLIDE on rails (triggers DARKSLIDE RAIL!) and during stylish snow darkslide sections!
+		_, on_rail := mt_rider.stance.(Stance_Grind)
+		in_act.darkslide = on_rail || (z > 90.0 && z < 142.0) || (z > 315.0 && z < 358.0) || (z > 470.0 && z < 525.0)
+
+		// Mid-air tricks!
+		if mt_rider.p.air {
+			air_f += 1
+			in_act.grab_h = air_f > 20 && air_f < 65
+			in_act.grab_j = air_f > 30 && air_f < 70
+			in_act.l_pressed = air_f == 8
+			in_act.k_pressed = air_f == 18 || air_f == 28
+		} else {
+			air_f = 0
+		}
+
+		update_mountain_mode(in_act, dt)
+
+		rl.SetShaderValue(fog_shader, loc_view_pos, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
+		rl.BeginDrawing()
+		rl.ClearBackground(rl.Color{194, 219, 245, 255})
+		draw_sky()
+		rl.BeginMode3D(game_camera)
+		draw_mountain_world(t_sim)
+		rl.EndMode3D()
+		draw_speed_fx(dt, f32(math.sqrt(f64(mt_rider.vel.x * mt_rider.vel.x + mt_rider.vel.z * mt_rider.vel.z))), mt_rider.boosting)
+		draw_mountain_hud()
+		rl.EndDrawing()
+
+		if has_snap_dir && len(snap_dir) > 0 && (f == 160 || f == 290 || f == 430 || f == 580) {
+			rl.TakeScreenshot(frame_cstring("{}/demo_f{:03}.png", snap_dir, f))
+		}
+		if ff_active {
+			rl.rlDrawRenderBatchActive()
+			rw, rh := rl.GetRenderWidth(), rl.GetRenderHeight()
+			px := rl.rlReadScreenPixels(rw, rh)
+			if px != nil {
+				raw := transmute([^]u8)px
+				_, _ = os.write(ff_write, raw[:int(rw) * int(rh) * 4])
+				rl.MemFree(rawptr(px))
+			}
+		}
+	}
+	if ff_active {
+		_ = os.close(ff_write)
+		_, _ = os.process_wait(&ff_proc)
+		_ = os.process_close(&ff_proc)
+	}
 }
 
 // ---------------------------------------------------------------- Gameplay Helpers
@@ -391,7 +507,6 @@ run_app :: proc() -> int {
 		rl.PlayAudioStream(wind)
 	}
 
-	load_rider()
 	icon_bytes: []u8 = ICON_PNG
 	icon_img := rl.LoadImageFromMemory(".png", &icon_bytes[0], i32(len(icon_bytes)))
 	if icon_img.data != nil {
@@ -408,6 +523,7 @@ run_app :: proc() -> int {
 	rl.SetShaderValue(fog_shader, loc_fog_color, &fog_col, rl.SHADER_UNIFORM_VEC3)
 	rl.SetShaderValue(fog_shader, loc_fog_density, &fog_den, rl.SHADER_UNIFORM_FLOAT)
 	load_world_models()
+	load_rider()
 
 	for i in 0 ..< SPEED_LINE_COUNT do speed_lines[i].radius = -1.0
 	refresh_best_times()
@@ -450,6 +566,12 @@ run_app :: proc() -> int {
 	if menu_shot, ok := os.lookup_env("VITESSE_MENUSHOT", alloc); ok && len(menu_shot) > 0 {
 		defer memory.free(menu_shot, alloc)
 		run_menu_capture(menu_shot)
+		rl.CloseWindow()
+		return 0
+	}
+	if demo_vid, ok := os.lookup_env("VITESSE_DEMO_VIDEO", alloc); ok && len(demo_vid) > 0 {
+		defer memory.free(demo_vid, alloc)
+		run_demo_video_capture(demo_vid)
 		rl.CloseWindow()
 		return 0
 	}
@@ -557,6 +679,8 @@ run_app :: proc() -> int {
 		case .Levels:
 			menu_flyover(dt)
 			levels_update(dt)
+		case .Mountain:
+			update_mountain_mode(input, dt)
 		case .Menu:
 			if current_track >= MENU_TRACK_COUNT do current_track = menu_track
 			if rl.IsKeyPressed(rl.KEY_A) || rl.IsKeyPressed(rl.KEY_Q) || rl.IsKeyPressed(rl.KEY_LEFT) {
@@ -581,6 +705,8 @@ run_app :: proc() -> int {
 				tricks_time = 0.0
 			} else if rl.IsKeyPressed(rl.KEY_N) {
 				levels_open()
+			} else if rl.IsKeyPressed(rl.KEY_M) {
+				open_mountain_mode()
 			} else if rl.IsKeyPressed(rl.KEY_ENTER) || rl.IsKeyPressed(rl.KEY_SPACE) {
 				reset_run(true)
 			}
@@ -609,7 +735,6 @@ run_app :: proc() -> int {
 
 		if screen_state == .Tricks do render_demos()
 		rl.SetShaderValue(fog_shader, loc_view_pos, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
-		if rider_loaded do rl.SetShaderValue(rider_shader, loc_rider_view, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
 
 		rl.BeginDrawing()
 		if screen_state == .Editor {
@@ -621,10 +746,15 @@ run_app :: proc() -> int {
 		rl.ClearBackground(current_theme().fog)
 		draw_sky()
 		rl.BeginMode3D(game_camera)
-		in_game := screen_state == .Count || screen_state == .Run || screen_state == .Finish
-		with_player := in_game || screen_state == .View
-		draw_world(player_state.s if with_player else menu_s, &player_state if with_player else nil, with_player, in_game && screen_state != .Count && current_track != TRAINING_TRACK, ghost_time)
+		if screen_state == .Mountain {
+			draw_mountain_world(f32(rl.GetTime()))
+		} else {
+			in_game_3d := screen_state == .Count || screen_state == .Run || screen_state == .Finish
+			with_player := in_game_3d || screen_state == .View
+			draw_world(player_state.s if with_player else menu_s, &player_state if with_player else nil, with_player, in_game_3d && screen_state != .Count && current_track != TRAINING_TRACK, ghost_time)
+		}
 		rl.EndMode3D()
+		in_game := screen_state == .Count || screen_state == .Run || screen_state == .Finish
 
 		w, hh := rl.GetScreenWidth(), rl.GetScreenHeight()
 		fall_fade = clamp_f32(player_state.fall_t / 0.9, 0.0, 1.0) if player_state.fall_t > 0.0 else fmax_f32(0.0, fall_fade - dt * 3.0)
@@ -645,8 +775,9 @@ run_app :: proc() -> int {
 		case .View:    draw_speed_fx(dt, player_state.v, player_state.boosting); draw_viewer_hud()
 		case .Replays: draw_replay_browser()
 		case .Tricks:  draw_tricks_screen()
-		case .Levels:  levels_draw()
-		case .Menu:    draw_menu(); draw_updater(); draw_status()
+		case .Levels:   levels_draw()
+		case .Mountain: draw_speed_fx(dt, f32(math.sqrt(f64(mt_rider.vel.x * mt_rider.vel.x + mt_rider.vel.z * mt_rider.vel.z))), mt_rider.boosting); draw_mountain_hud(); draw_status()
+		case .Menu:     draw_menu(); draw_updater(); draw_status()
 		case .Editor:
 		}
 		rl.DrawFPS(w - 90, 10)

@@ -337,8 +337,27 @@ step_player :: proc(p: ^Player, input: Input, dt: f32) {
 	target := (f32(1.0) if input.right else f32(0.0)) - (f32(1.0) if input.left else f32(0.0))
 	p.steer += (target - p.steer) * fmin_f32(1.0, dt * 18.0)
 	sp01 := clamp_f32(p.v / 100.0, 0.0, 1.0)
-	p.tuck = input.down && !player_in_real_air(p)
-	p.drift = input.drift && !player_in_real_air(p) && fabs_f32(p.steer) > 0.2
+	p.tuck = input.down && !player_in_real_air(p) && !p.grinding
+	p.drift = input.drift && !player_in_real_air(p) && !p.grinding && fabs_f32(p.steer) > 0.2
+	want_ds := input.darkslide && (!p.air || p.grinding) && player_speed(p) > 8.0
+	if want_ds && !p.darkslide {
+		add_popup("DARKSLIDE RAIL !" if p.grinding else "DARKSLIDE !", rl.Color{255, 118, 36, 255})
+		p.squash_v += 1.4
+	}
+	p.darkslide = want_ds
+	if p.darkslide {
+		p.darkslide_t += dt
+		if !input.boost {
+			p.meter += (0.55 if p.grinding else 0.34) * clamp_f32(player_speed(p) / 55.0, 0.2, 1.4) * dt
+		}
+		if frand() < dt * 45.0 {
+			pos := player_position(p)
+			sp_col := rl.Color{255, 210, 60, 255} if frand() < 0.6 else rl.Color{255, 95, 30, 255}
+			spawn_particle(v3_add(pos, v3(0, 0.12, 0)), v3(frange(-4, 4), frange(2, 6), frange(-4, 4)), frange(0.18, 0.35), frange(0.08, 0.16), sp_col)
+		}
+	} else {
+		p.darkslide_t = 0.0
+	}
 	max_turn := lerp_f32(1.9, 1.15, sp01)
 	if p.tuck do max_turn *= 0.65
 	if p.drift do max_turn *= 1.7
@@ -356,7 +375,44 @@ step_player :: proc(p: ^Player, input: Input, dt: f32) {
 	lean_target := f32(0.0) if player_in_real_air(p) else p.steer * (0.25 + 0.35 * sp01) * (f32(1.5) if p.drift else f32(1.0))
 	p.lean += (lean_target - p.lean) * fmin_f32(1.0, dt * 10.0)
 
+	// Active 3D rail grind step (lock rider to rail spline, sparks, ollie-off, or exit at end)
+	if p.grinding && p.grind_rail >= 0 && p.grind_rail < track_state.object_count {
+		ro := &track_state.objects[p.grind_rail]
+		p.grind_t += dt
+		p.air = false
+		p.v += (GRAVITY * math.sin(th) + (28.0 if boost_on else 2.5)) * dt
+		if p.v < 14.0 do p.v = 14.0
+		p.meter = clamp_f32(p.meter + (0.48 if p.darkslide else 0.24) * dt, 0.0, 1.0)
+		p.dsdt = p.v * math.cos(th)
+		p.s += p.dsdt * dt
+		p.x = ro.x
+		p.a = 0.0
+		p.pitch = -th
+		p.y = track_height(p.s) + ro.height
+		p.lean = p.steer * 0.25 + math.sin(p.grind_t * 8.0) * 0.12
+		if frand() < dt * 55.0 {
+			pp := player_position(p)
+			sc := rl.Color{255, 110, 35, 255} if p.darkslide else rl.Color{255, 235, 120, 255}
+			spawn_particle(pp, v3(frange(-3, 3), frange(1.5, 4.5), frange(-3, 3)), frange(0.15, 0.32), frange(0.08, 0.14), sc)
+		}
+		if input.up_pressed || p.s >= ro.s + ro.length {
+			p.grinding = false
+			p.grind_rail = -1
+			p.air = true
+			p.air_time = 0.0
+			p.vh = p.v * math.cos(th) * (1.08 if p.darkslide else 1.04)
+			p.vy = -math.sin(th) * p.v + (8.2 if input.up_pressed else 4.2)
+			p.takeoff_pitch = p.pitch
+			trick_reset_air(p)
+			p.squash_v -= 2.2
+			add_popup("DARKSLIDE SORTIE +BOOST" if p.darkslide else "FIN DE RAIL !", rl.Color{255, 200, 70, 255})
+		}
+		p.stance = Stance_Grind{rail_index = p.grind_rail, rail_t = p.grind_t, balance = p.grind_balance, darkslide = p.darkslide}
+		return
+	}
+
 	if !p.air {
+		if p.darkslide do max_turn *= 0.68
 		turn := p.steer * max_turn
 		p.a += turn * dt
 		drag := f32(0.0009) if p.tuck else f32(0.0016)
@@ -647,7 +703,7 @@ step_player :: proc(p: ^Player, input: Input, dt: f32) {
 		}
 	}
 
-	for i := first_object_after(p.prev_s - 4.0); i < track_state.object_count && track_state.objects[i].s < p.s + 4.0; i += 1 {
+	for i := first_object_after(p.prev_s - 45.0); i < track_state.object_count && track_state.objects[i].s < p.s + 4.0; i += 1 {
 		o := &track_state.objects[i]
 		if o.kind == .Pad {
 			if !o.used && p.s > o.s - 3.0 && p.prev_s < o.s + 3.0 && fabs_f32(p.x - o.x) < 1.8 && h_above < 0.6 {
@@ -658,6 +714,38 @@ step_player :: proc(p: ^Player, input: Input, dt: f32) {
 				add_popup("BOOST +50", rl.Color{0, 220, 255, 255})
 				trigger_flash(rl.Color{0, 200, 255, 255}, 0.2)
 				screen_shake += 0.5
+			}
+			continue
+		}
+		if o.kind == .Rail {
+			if !p.grinding && p.s >= o.s - 0.5 && p.s <= o.s + o.length - 1.0 && fabs_f32(p.x - o.x) < 1.35 {
+				rail_y := track_height(p.s) + o.height
+				if fabs_f32(p.y - rail_y) < 1.25 && p.vy <= 2.5 {
+					p.grinding = true
+					p.grind_rail = i
+					p.grind_t = 0.0
+					p.air = false
+					p.v = fmax_f32(player_speed(p), 22.0)
+					p.y = rail_y
+					p.x = o.x
+					p.squash_v += 2.0
+					add_popup("DARKSLIDE RAIL !" if input.darkslide else "GRIND 50-50 !", rl.Color{255, 210, 60, 255})
+				}
+			}
+			continue
+		}
+		if o.kind == .Ring {
+			if !o.used && p.prev_s <= o.s + 2.5 && p.s >= o.s - 2.5 && fabs_f32(p.x - o.x) < o.radius {
+				ring_y := track_height(o.s) + o.height
+				if fabs_f32(p.y - ring_y) < o.radius {
+					o.used = true
+					if p.air do p.vh *= 1.28
+					else do p.v *= 1.28
+					p.meter = clamp_f32(p.meter + 0.45, 0.0, 1.0)
+					add_popup("ANNEAU +BOOST !", rl.Color{255, 230, 70, 255})
+					trigger_flash(rl.Color{255, 220, 70, 255}, 0.25)
+					land_burst(p, 28)
+				}
 			}
 			continue
 		}
@@ -710,6 +798,13 @@ step_player :: proc(p: ^Player, input: Input, dt: f32) {
 	p.off_track = off
 	p.off_time = p.off_time + dt if off else 0.0
 	if off do screen_shake = fmax_f32(screen_shake, 0.8)
+	if p.air {
+		p.stance = Stance_Air{air_time = p.air_time, from_lip = p.z_lock}
+	} else if p.darkslide {
+		p.stance = Stance_Darkslide{balance = p.lean, hold_t = p.darkslide_t}
+	} else {
+		p.stance = Stance_Carve{drift = p.drift, tuck = p.tuck}
+	}
 	if p.s > f32(track_state.sample_count - 3) {
 		p.s = f32(track_state.sample_count - 3)
 		p.v = 0.0

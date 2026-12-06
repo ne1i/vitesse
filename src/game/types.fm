@@ -75,6 +75,8 @@ Object_Kind :: enum i32 {
 	Rock = 0,
 	Tree = 1,
 	Pad  = 2,
+	Rail = 3,
+	Ring = 4,
 }
 
 Decor_Kind :: enum u8 {
@@ -122,15 +124,46 @@ Level_Object_Kind :: enum i32 {
 LEVEL_OBJECT_COUNT :: 3
 
 Screen_State :: enum i32 {
-	Menu    = 0,
-	Count   = 1,
-	Run     = 2,
-	Finish  = 3,
-	Replays = 4,
-	View    = 5,
-	Tricks  = 6,
-	Editor  = 7,
-	Levels  = 8,
+	Menu     = 0,
+	Count    = 1,
+	Run      = 2,
+	Finish   = 3,
+	Replays  = 4,
+	View     = 5,
+	Tricks   = 6,
+	Editor   = 7,
+	Levels   = 8,
+	Mountain = 9,
+}
+
+Stance_Carve :: struct {
+	drift: bool,
+	tuck:  bool,
+}
+
+Stance_Air :: struct {
+	air_time: f32,
+	from_lip: bool,
+}
+
+Stance_Grind :: struct {
+	rail_index: int,
+	rail_t:     f32,
+	balance:    f32,
+	darkslide:  bool,
+}
+
+Stance_Darkslide :: struct {
+	balance: f32,
+	hold_t:  f32,
+}
+
+// Exhaustive tagged union for the rider's gameplay state machine.
+Ride_Stance :: union #no_nil {
+	Stance_Carve,
+	Stance_Air,
+	Stance_Grind,
+	Stance_Darkslide,
 }
 
 Replay_Flag :: enum u8 {
@@ -204,6 +237,8 @@ Track_Object :: struct {
 	s:      f32,
 	x:      f32,
 	radius: f32,
+	length: f32,
+	height: f32,
 	used:   bool,
 	passed: bool,
 }
@@ -362,6 +397,14 @@ Player :: struct {
 	boosting:      bool,
 	tuck:          bool,
 	drift:         bool,
+	darkslide:     bool,
+	darkslide_k:   f32,
+	darkslide_t:   f32,
+	grinding:      bool,
+	grind_rail:    int,
+	grind_balance: f32,
+	grind_t:       f32,
+	stance:        Ride_Stance,
 	wobble:        f32,
 	z_lock:        bool,
 	dsdt:          f32,
@@ -411,6 +454,7 @@ Input :: struct {
 	down:       bool,
 	boost:      bool,
 	drift:      bool,
+	darkslide:  bool,
 	up_pressed: bool,
 	grab_h:     bool,
 	grab_j:     bool,
@@ -431,8 +475,9 @@ Pose :: struct {
 	speed:      f32,
 	steer:      f32,
 	air_k:      f32,
-	tuck_k:     f32,
-	boost_k:    f32,
+	tuck_k:      f32,
+	boost_k:     f32,
+	darkslide_k: f32,
 }
 
 Ghost_Frame :: struct {

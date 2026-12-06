@@ -4,6 +4,8 @@
 // serializer, FNV-1a hash, limits, editing operations, Track1 equivalence, I/O).
 
 #import "std:format"
+#import "std:geometry"
+#import "std:math"
 #import "std:memory"
 #import "std:os"
 #import "std:strings"
@@ -575,6 +577,37 @@ test_official_tracks_and_themes :: proc() {
 	}
 }
 
+test_mountain_and_formula_features :: proc() {
+	// 1. Verify #run compile-time baked OKLCH mountain palette
+	check_cond(game.MOUNTAIN_PALETTE[0].a == 255 && game.MOUNTAIN_PALETTE[game.MOUNTAIN_PALETTE_STEPS - 1].r > game.MOUNTAIN_PALETTE[0].r, "palette OKLCH #run")
+
+	// 2. Verify open-world mountain data, heightfield, normals, and Aabb3 rails
+	game.init_mountain_data()
+	check_cond(game.mt_world.ramp_count >= 10 && game.mt_world.rail_count >= 12 && game.mt_world.ring_count >= 10, "montagne : rampe/rail/anneau")
+	check_cond(game.mt_world.prop_count >= 500, "montagne : decors")
+	h_peak := game.mountain_height(0.0, 20.0)
+	h_val := game.mountain_height(0.0, 1800.0)
+	check_cond(h_peak > h_val + 400.0, "montagne : denivele sommet->vallee")
+	n0 := game.mountain_normal(0.0, 200.0)
+	check_cond(n0.y > 0.5 && n0.y <= 1.0, "montagne : normale valide")
+	for i in 0 ..< game.mt_world.rail_count {
+		rail := game.mt_world.rails[i]
+		check_cond(geometry.aabb3_contains(rail.bounds, rail.a) && geometry.aabb3_contains(rail.bounds, rail.b), "rail Aabb3")
+	}
+
+	// 3. Verify Ride_Stance tagged union transitions (Carve -> Darkslide -> Air)
+	game.mountain_teleport(0)
+	_, is_carve := game.mt_rider.stance.(game.Stance_Carve)
+	check_cond(is_carve, "stance initiale Carve")
+	game.step_mountain_rider(game.Input{darkslide = true}, 1.0 / 60.0)
+	_, is_ds := game.mt_rider.stance.(game.Stance_Darkslide)
+	check_cond(is_ds, "stance Darkslide")
+	game.step_mountain_rider(game.Input{up_pressed = true}, 1.0 / 60.0)
+	_, is_air := game.mt_rider.stance.(game.Stance_Air)
+	check_cond(is_air, "stance Air apres ollie")
+	check_cond(game.mt_rider.heading == math.Turns(0.0), "Turns heading intact")
+}
+
 main :: proc() -> int {
 	push_context(allocator = os.heap_allocator()) {
 		return run_tests()
@@ -612,6 +645,7 @@ run_tests :: proc() -> int {
 	test_track1()
 	test_files()
 	test_official_tracks_and_themes()
+	test_mountain_and_formula_features()
 
 	out_buf: [128]u8
 	s, _ := format.to_buffer(out_buf[:], "{} verifications, {} echec(s)", checks, fails)

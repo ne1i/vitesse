@@ -45,6 +45,7 @@ wrap_degrees :: proc "contextless" (deg: f32) -> f32 {
 }
 
 // Concise Vector3 shortcuts over raylib math3d.
+v3       :: proc "contextless" (x, y, z: f32) -> rl.Vector3           { return rl.Vector3{x, y, z} }
 v3_add   :: proc "contextless" (a, b: rl.Vector3) -> rl.Vector3       { return rl.vector3_add(a, b) }
 v3_sub   :: proc "contextless" (a, b: rl.Vector3) -> rl.Vector3       { return rl.vector3_subtract(a, b) }
 v3_scale :: proc "contextless" (v: rl.Vector3, s: f32) -> rl.Vector3  { return rl.vector3_scale(v, s) }

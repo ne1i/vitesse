@@ -218,6 +218,32 @@ draw_world :: proc(s_view: f32, p: ^Player, draw_player_flag: bool, draw_ghost_f
 				ryaw := math.sin(o.s * 1.37 + o.x * 2.13) * f32(math.PI)
 				draw_world_mesh(.Rock, prop_matrix(b, ryaw, 0.0, 0.0, v3(o.radius, o.radius, o.radius)), theme.rock)
 			}
+		} else if o.kind == .Rail {
+			// 3D grind rail with stanchion posts
+			rail_c := theme.obst1 if track_state.theme == .Neon else rl.Color{235, 188, 52, 255}
+			post_c := rl.Color{70, 76, 92, 255}
+			segs := 8
+			for k in 0 ..< segs {
+				sa := o.s + o.length * f32(k) / f32(segs)
+				sb := o.s + o.length * f32(k + 1) / f32(segs)
+				pa := track_position_ground(sa, o.x, o.height)
+				pb := track_position_ground(sb, o.x, o.height)
+				rl.DrawCylinderEx(pa, pb, 0.14, 0.14, 6, rail_c)
+				if k == 0 || k == segs / 2 || k == segs - 1 {
+					ga := track_position_ground(sa, o.x, 0.0)
+					rl.DrawCylinderEx(ga, pa, 0.09, 0.09, 5, post_c)
+				}
+			}
+			end_g := track_position_ground(o.s + o.length, o.x, 0.0)
+			end_p := track_position_ground(o.s + o.length, o.x, o.height)
+			rl.DrawCylinderEx(end_g, end_p, 0.09, 0.09, 5, post_c)
+		} else if o.kind == .Ring {
+			// Spinning stop-motion aerial boost hoop
+			if !o.used {
+				rp := track_position_ground(o.s, o.x, o.height)
+				spin := t_sm * 2.4 + o.s * 0.1
+				draw_world_mesh(.Boost_Ring, prop_matrix(rp, sm.psi, 0.0, spin, v3(1.0, 1.0, 1.0)), rl.WHITE)
+			}
 		} else {
 			ob := Decor_Item{s = o.s, x = o.x, pos = track_position_ground(o.s, o.x, 0.0), scale = 1.25, color = theme.obst1, kind = .Pine}
 			switch track_state.theme {
@@ -241,12 +267,12 @@ draw_world :: proc(s_view: f32, p: ^Player, draw_player_flag: bool, draw_ghost_f
 		}
 	}
 
-	// Burst particles
+	// Burst particles (Formula #soa[MAX_PARTICLES]Particle)
 	for i in 0 ..< MAX_PARTICLES {
-		q := &particles[i]
-		if q.life <= 0.0 do continue
-		sz := q.size * (q.life / q.max_life)
-		rl.DrawCube(q.pos, sz, sz, sz, q.color)
+		life := particles[i].life
+		if life <= 0.0 do continue
+		sz := particles[i].size * (life / particles[i].max_life)
+		rl.DrawCube(particles[i].pos, sz, sz, sz, particles[i].color)
 	}
 
 	// Player and ground shadow

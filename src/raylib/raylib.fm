@@ -225,6 +225,7 @@ KEY_C             :: i32(67)
 KEY_D             :: i32(68)
 KEY_E             :: i32(69)
 KEY_F             :: i32(70)
+KEY_M             :: i32(77)
 KEY_N             :: i32(78)
 KEY_O             :: i32(79)
 KEY_Q             :: i32(81)
@@ -343,6 +344,7 @@ KEY_RIGHT_ALT     :: i32(346)
 	GetMouseWheelMove    :: proc "c" () -> f32 ---
 
 	// 2D shapes and collisions
+	DrawLine                    :: proc "c" (startPosX, startPosY, endPosX, endPosY: i32, color: Color) ---
 	DrawLineEx                  :: proc "c" (startPos: Vector2, endPos: Vector2, thick: f32, color: Color) ---
 	DrawTriangle                :: proc "c" (v1: Vector2, v2: Vector2, v3: Vector2, color: Color) ---
 	DrawRectangle               :: proc "c" (posX: i32, posY: i32, width: i32, height: i32, color: Color) ---
