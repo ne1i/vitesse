@@ -12,81 +12,88 @@
 #import "std:text/strconv"
 rl :: #import "../raylib"
 
-ICON_PNG :: #load("../../assets/icon.png")
+// Icon, fonts, and sculpted models live in the central .rodata manifest (assets.fm).
 
 FOG_VS :: "#version 330\n" +
-	"in vec3 vertexPosition; in vec2 vertexTexCoord; in vec4 vertexColor;\n" +
-	"uniform mat4 mvp; uniform mat4 matModel;\n" +
-	"out vec4 fragColor; out vec3 fragPos;\n" +
-	"void main(){ fragColor=vertexColor; fragPos=vec3(matModel*vec4(vertexPosition,1.0)); gl_Position=mvp*vec4(vertexPosition,1.0); }\n"
+	"in vec3 vertexPosition; in vec3 vertexNormal; in vec2 vertexTexCoord; in vec4 vertexColor;\n" +
+	"uniform mat4 mvp; uniform mat4 matModel; uniform mat4 matNormal;\n" +
+	"out vec4 fragColor; out vec3 fragPos; out vec3 fragNorm;\n" +
+	"void main(){\n" +
+	"  fragColor=vertexColor;\n" +
+	"  fragPos=vec3(matModel*vec4(vertexPosition,1.0));\n" +
+	"  fragNorm=vec3(matNormal*vec4(vertexNormal,0.0));\n" +
+	"  gl_Position=mvp*vec4(vertexPosition,1.0);\n" +
+	"}\n"
 
 FOG_FS :: "#version 330\n" +
-	"in vec4 fragColor; in vec3 fragPos;\n" +
+	"in vec4 fragColor; in vec3 fragPos; in vec3 fragNorm;\n" +
 	"uniform vec4 colDiffuse; uniform vec3 viewPos; uniform vec3 fogColor; uniform float fogDensity;\n" +
 	"out vec4 finalColor;\n" +
-	"float hash21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }\n" +
+	"float hash21(vec2 p){ p=fract(p*vec2(127.1,311.7)); p+=dot(p,p+34.23); return fract(p.x*p.y); }\n" +
 	"float vnoise(vec2 p){\n" +
 	"  vec2 i=floor(p); vec2 f=fract(p); f=f*f*(3.0-2.0*f);\n" +
 	"  return mix(mix(hash21(i),hash21(i+vec2(1,0)),f.x), mix(hash21(i+vec2(0,1)),hash21(i+vec2(1,1)),f.x), f.y);\n" +
 	"}\n" +
+	"// Aperiodic rotated 4-octave FBM (non-axis-aligned, zero grid repetition!)\n" +
 	"float fbm(vec2 p){\n" +
-	"  float v=0.0; float a=0.5;\n" +
-	"  for(int k=0;k<3;k++){ v+=a*vnoise(p); p=mat2(0.8,-0.6,0.6,0.8)*p*2.05+vec2(13.7,7.3); a*=0.5; }\n" +
+	"  float v=0.0; float a=0.52;\n" +
+	"  mat2 rot=mat2(0.80, -0.60, 0.60, 0.80);\n" +
+	"  for(int k=0;k<4;k++){ v+=a*vnoise(p); p=rot*p*2.03 + vec2(17.3, 9.1); a*=0.48; }\n" +
 	"  return v;\n" +
 	"}\n" +
 	"float halftone(vec2 fc, float density){\n" +
-	"  vec2 r=mat2(0.866,-0.5,0.5,0.866)*(fc/5.5);\n" +
-	"  float d=length(fract(r)-0.5);\n" +
-	"  return smoothstep(density-0.08, density+0.08, d);\n" +
+	"  vec2 r=mat2(0.866,-0.5,0.5,0.866)*(fc/5.2);\n" +
+	"  return smoothstep(density-0.12, density+0.12, length(fract(r)-0.5));\n" +
 	"}\n" +
 	"void main(){\n" +
 	"  vec4 base=fragColor*colDiffuse;\n" +
 	"  vec3 col=base.rgb;\n" +
 	"  vec3 V=normalize(viewPos-fragPos);\n" +
-	"  vec3 N=normalize(cross(dFdx(fragPos), dFdy(fragPos)));\n" +
-	"  if(dot(N,V)<0.0) N=-N;\n" +
-	"  vec3 sunDir=normalize(vec3(0.32, 0.62, 0.72));\n" +
-	"  float ndl=dot(N, sunDir);\n" +
-	"  // Multi-scale procedural surface texture: wind-swept snow drifts, corduroy & granite cliff strata\n" +
-	"  float macroN=fbm(fragPos.xz*0.032);\n" +
-	"  float driftN=fbm(vec2(fragPos.x*0.14, fragPos.z*0.045)+macroN*1.8);\n" +
-	"  float microN=vnoise(fragPos.xz*0.85);\n" +
-	"  float steep=clamp((0.86-abs(N.y))*3.2, 0.0, 1.0);\n" +
-	"  float strata=sin(fragPos.y*0.65 + macroN*5.2)*0.5+0.5;\n" +
-	"  float corduroy=sin(fragPos.x*3.6 + driftN*1.6)*0.5+0.5;\n" +
-	"  float texMod=mix(0.92 + 0.14*driftN + 0.035*corduroy + 0.04*(microN-0.5), 0.78 + 0.30*strata + 0.10*(microN-0.5), steep);\n" +
-	"  col*=texMod;\n" +
-	"  // Lethal League Blaze / Jet Set Radio crisp 3-band cel shading + comic halftone shadow dots!\n" +
-	"  float celHi=smoothstep(0.46, 0.56, ndl);\n" +
-	"  float celMid=smoothstep(0.08, 0.18, ndl);\n" +
-	"  vec3 shadowTint=col*vec3(0.56, 0.54, 0.78);\n" +
-	"  vec3 midTint=col*vec3(0.94, 0.92, 0.98);\n" +
-	"  vec3 hiTint=col*vec3(1.12, 1.05, 0.96) + vec3(0.06, 0.035, 0.01);\n" +
-	"  float ht=halftone(gl_FragCoord.xy, 0.34);\n" +
-	"  vec3 celShadow=mix(shadowTint*0.82, shadowTint, ht);\n" +
-	"  // Halftone transition band right at the cel shadow terminator\n" +
-	"  float termBand=smoothstep(-0.02, 0.14, ndl)*(1.0-smoothstep(0.14, 0.28, ndl));\n" +
-	"  vec3 lit=mix(celShadow, midTint, celMid);\n" +
-	"  lit=mix(lit, mix(shadowTint, midTint, ht), termBand*0.55);\n" +
-	"  lit=mix(lit, hiTint, celHi);\n" +
-	"  // Crystalline golden-hour snow glints on sunlit gentle slopes\n" +
-	"  float glint=pow(vnoise(fragPos.xz*2.8 + V.xz*4.0), 14.0)*(1.0-steep)*celMid;\n" +
-	"  lit+=vec3(1.0, 0.92, 0.75)*glint*0.65;\n" +
-	"  // Graphic Fresnel rim: hot sunset highlight on sunlit crests + crisp ink contour darkening on dark rims\n" +
-	"  float fres=1.0-clamp(dot(N,V), 0.0, 1.0);\n" +
-	"  float rimEdge=smoothstep(0.62, 0.84, fres);\n" +
-	"  lit=mix(lit, lit*0.42, rimEdge*(1.0-celMid)*0.55);\n" +
-	"  lit+=vec3(1.0, 0.62, 0.28)*rimEdge*celHi*0.34;\n" +
-	"  // Distance + subtle sunset gradient atmospheric fog\n" +
 	"  float d=length(fragPos-viewPos);\n" +
-	"  float f=1.0-exp(-pow(d*fogDensity, 1.85));\n" +
-	"  float heightGrad=clamp((fragPos.y-viewPos.y+120.0)/340.0, 0.0, 1.0);\n" +
-	"  vec3 atmCol=mix(fogColor*vec3(0.84, 0.82, 1.06), fogColor*vec3(1.12, 0.96, 0.90), heightGrad);\n" +
+	"  // Smooth interpolated analytical vertex normals eliminate blocky triangle facets!\n" +
+	"  vec3 N=(dot(fragNorm, fragNorm) > 0.04) ? normalize(fragNorm) : normalize(cross(dFdx(fragPos), dFdy(fragPos)));\n" +
+	"  if(dot(N,V)<0.0) N=-N;\n" +
+	"  vec3 sunDir=normalize(vec3(0.30, 0.58, 0.76));\n" +
+	"  float ndl=dot(N, sunDir);\n" +
+	"  // Domain-warped aperiodic FBM: organic wind-swept snowdrifts & rock veining with ZERO repeating stripes!\n" +
+	"  vec2 wp=fragPos.xz*0.022;\n" +
+	"  vec2 warp=vec2(fbm(wp + vec2(1.7, 9.2)), fbm(wp + vec2(8.3, 2.8)));\n" +
+	"  float drift=fbm(wp*1.6 + warp*2.1);\n" +
+	"  float fine=fbm(fragPos.xz*0.18 + warp*1.4);\n" +
+	"  float steep=smoothstep(0.86, 0.56, abs(N.y));\n" +
+	"  float rockVeins=fbm(vec2(fragPos.y*0.09, fragPos.x*0.03 + fragPos.z*0.03) + warp*1.8);\n" +
+	"  // Subtle organic tonal variation (smoothly attenuated at far distance so hills never shimmer)\n" +
+	"  float nearK=1.0 - smoothstep(140.0, 480.0, d);\n" +
+	"  float snowMod=0.91 + 0.13*drift + 0.05*(fine-0.5)*nearK;\n" +
+	"  float rockMod=0.80 + 0.28*rockVeins + 0.08*(fine-0.5)*nearK;\n" +
+	"  col*=mix(snowMod, rockMod, steep);\n" +
+	"  // Smooth Lethal League Blaze cel-shading: soft comic band ramps + tasteful distance-faded halftone!\n" +
+	"  float celMid=smoothstep(-0.08, 0.28, ndl);\n" +
+	"  float celHi=smoothstep(0.42, 0.74, ndl);\n" +
+	"  vec3 shadowTint=col*vec3(0.62, 0.60, 0.82);\n" +
+	"  vec3 midTint=col*vec3(0.95, 0.94, 0.99);\n" +
+	"  vec3 hiTint=col*vec3(1.06, 1.00, 0.93) + vec3(0.04, 0.022, 0.005);\n" +
+	"  float htFade=1.0 - smoothstep(90.0, 320.0, d);\n" +
+	"  float ht=mix(1.0, halftone(gl_FragCoord.xy, 0.30), htFade*0.55);\n" +
+	"  vec3 celShadow=mix(shadowTint*0.86, shadowTint, ht);\n" +
+	"  float termBand=smoothstep(-0.06, 0.14, ndl)*(1.0-smoothstep(0.14, 0.36, ndl));\n" +
+	"  vec3 lit=mix(celShadow, midTint, celMid);\n" +
+	"  lit=mix(lit, mix(shadowTint, midTint, ht), termBand*0.40*htFade);\n" +
+	"  lit=mix(lit, hiTint, celHi);\n" +
+	"  // Soft Fresnel rim: gentle golden sunset edge highlight + subtle ink depth on dark contours\n" +
+	"  float fres=1.0-clamp(dot(N,V), 0.0, 1.0);\n" +
+	"  float rimEdge=smoothstep(0.62, 0.88, fres);\n" +
+	"  lit=mix(lit, lit*0.62, rimEdge*(1.0-celMid)*0.45*nearK);\n" +
+	"  lit+=vec3(1.0, 0.66, 0.34)*rimEdge*celHi*0.24;\n" +
+	"  // Soft filmic highlight rolloff so sunlit snow NEVER clips to blown-out flat white!\n" +
+	"  lit=lit / (1.0 + max(lit - vec3(0.72), vec3(0.0)) * 0.55);\n" +
+	"  // Smooth sunset atmospheric depth + vertical gradient mist\n" +
+	"  float f=1.0-exp(-pow(d*fogDensity, 1.75));\n" +
+	"  float heightGrad=clamp((fragPos.y-viewPos.y+120.0)/360.0, 0.0, 1.0);\n" +
+	"  vec3 atmCol=mix(fogColor*vec3(0.86, 0.84, 1.04), fogColor*vec3(1.08, 0.96, 0.90), heightGrad);\n" +
 	"  vec3 outCol=mix(lit, atmCol, clamp(f, 0.0, 1.0));\n" +
-	"  // Punchy arcade saturation & subtle film grain\n" +
 	"  float luma=dot(outCol, vec3(0.299, 0.587, 0.114));\n" +
-	"  outCol=mix(vec3(luma), outCol, 1.14);\n" +
-	"  outCol+=(hash21(gl_FragCoord.xy)-0.5)*0.022;\n" +
+	"  outCol=mix(vec3(luma), outCol, 1.12);\n" +
 	"  finalColor=vec4(clamp(outCol, 0.0, 1.0), base.a);\n" +
 	"}\n"
 
@@ -573,7 +580,7 @@ run_app :: proc() -> int {
 		rl.PlayAudioStream(wind)
 	}
 
-	icon_bytes: []u8 = ICON_PNG
+	icon_bytes := asset_bytes(.Icon_Png)
 	icon_img := rl.LoadImageFromMemory(".png", &icon_bytes[0], i32(len(icon_bytes)))
 	if icon_img.data != nil {
 		rl.SetWindowIcon(icon_img)
@@ -588,6 +595,8 @@ run_app :: proc() -> int {
 	fog_col := FOG_DEFAULT_COLOR
 	rl.SetShaderValue(fog_shader, loc_fog_color, &fog_col, rl.SHADER_UNIFORM_VEC3)
 	rl.SetShaderValue(fog_shader, loc_fog_density, &fog_den, rl.SHADER_UNIFORM_FLOAT)
+	load_particle_shader()
+	load_street_font()
 	load_world_models()
 	load_rider()
 

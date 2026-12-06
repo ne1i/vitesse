@@ -98,6 +98,7 @@ mb_upload :: proc(mb: ^Mesh_Builder) -> rl.Mesh {
 	mesh.vertexCount = i32(mb.count)
 	mesh.triangleCount = i32(mb.count / 3)
 	mesh.vertices = mb.vertices
+	mesh.normals = mb.normals
 	mesh.colors = mb.colors
 	rl.UploadMesh(&mesh, false)
 	mb^ = {}
@@ -384,30 +385,6 @@ build_scarf_link_mesh :: proc() -> rl.Mesh {
 	return mb_upload(&mb)
 }
 
-// Cozy stop-motion alpine wooden chalet with snow-laden roof, warm windows, and chimney.
-build_chalet_mesh :: proc() -> rl.Mesh {
-	mb: Mesh_Builder
-	stone := oklch_color(0.55, 0.02, math.Turns(0.65))
-	wood := oklch_color(0.56, 0.09, math.Turns(0.16))
-	roof := oklch_color(0.45, 0.11, math.Turns(0.08))
-	snow := rl.Color{245, 250, 255, 255}
-	glow := oklch_color(0.88, 0.16, math.Turns(0.24))
-	mb_box(&mb, v3(0, 0, 0), 7.4, 1.3, 6.2, stone)
-	mb_box(&mb, v3(0, 1.3, 0), 7.0, 3.4, 5.8, wood)
-	// Pitched gable roof + thick snow blanket
-	mb_prism(&mb, v3(0, 4.6, 0), 5.6, 0.2, 3.1, 4, math.Turns(0.125), roof, 0.03, 310)
-	mb_prism(&mb, v3(0, 5.05, 0), 5.2, 0.15, 2.8, 4, math.Turns(0.125), snow, 0.04, 311)
-	// Warm glowing windows & timber door
-	mb_box(&mb, v3(-1.8, 2.4, 2.95), 1.3, 1.3, 0.12, glow)
-	mb_box(&mb, v3(1.8, 2.4, 2.95), 1.3, 1.3, 0.12, glow)
-	mb_box(&mb, v3(0.0, 1.3, 2.96), 1.2, 2.3, 0.14, rl.Color{92, 52, 30, 255})
-	mb_box(&mb, v3(3.55, 2.4, 0.0), 0.12, 1.3, 1.6, glow)
-	mb_box(&mb, v3(-3.55, 2.4, 0.0), 0.12, 1.3, 1.6, glow)
-	// Chimney
-	mb_box(&mb, v3(1.9, 5.2, -1.3), 1.1, 2.6, 1.1, stone)
-	return mb_upload(&mb)
-}
-
 build_lift_pylon_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
 	steel := oklch_color(0.46, 0.04, math.Turns(0.68))
@@ -416,45 +393,6 @@ build_lift_pylon_mesh :: proc() -> rl.Mesh {
 	mb_box(&mb, v3(0, 15.6, 0), 7.4, 0.7, 0.7, steel)
 	mb_box(&mb, v3(-3.4, 15.2, 0), 0.45, 1.3, 1.2, accent)
 	mb_box(&mb, v3(3.4, 15.2, 0), 0.45, 1.3, 1.2, accent)
-	return mb_upload(&mb)
-}
-
-build_lift_cabin_mesh :: proc() -> rl.Mesh {
-	mb: Mesh_Builder
-	red := oklch_color(0.60, 0.21, math.Turns(0.07))
-	glass := oklch_color(0.84, 0.08, math.Turns(0.58))
-	dark := rl.Color{46, 52, 66, 255}
-	// Hanger arm + cabin box with panoramic windows
-	mb_box(&mb, v3(0, 2.2, 0), 0.18, 2.0, 0.18, dark)
-	mb_box(&mb, v3(0, 0.0, 0), 2.2, 1.1, 2.5, red)
-	mb_box(&mb, v3(0, 1.1, 0), 2.1, 1.0, 2.4, glass)
-	mb_box(&mb, v3(0, 2.1, 0), 2.3, 0.22, 2.6, dark)
-	return mb_upload(&mb)
-}
-
-// Faceted octagonal aerial boost hoop (in XY plane, rider flies along Z through the center).
-build_boost_ring_mesh :: proc() -> rl.Mesh {
-	mb: Mesh_Builder
-	gold := oklch_color(0.88, 0.21, math.Turns(0.22))
-	cyan := oklch_color(0.84, 0.19, math.Turns(0.56))
-	sides :: 14
-	r_out :: f32(5.2)
-	r_in :: f32(4.0)
-	hz :: f32(0.45)
-	step := math.FULL_TURN / math.Turns(sides)
-	for i in 0 ..< sides {
-		s0, c0 := math.sine_cosine(math.Turns(i) * step)
-		s1, c1 := math.sine_cosine(math.Turns((i + 1) % sides) * step)
-		col := gold if (i % 2) == 0 else cyan
-		o0f, o1f := v3(f32(c0) * r_out, f32(s0) * r_out, hz), v3(f32(c1) * r_out, f32(s1) * r_out, hz)
-		o0b, o1b := v3(f32(c0) * r_out, f32(s0) * r_out, -hz), v3(f32(c1) * r_out, f32(s1) * r_out, -hz)
-		i0f, i1f := v3(f32(c0) * r_in, f32(s0) * r_in, hz), v3(f32(c1) * r_in, f32(s1) * r_in, hz)
-		i0b, i1b := v3(f32(c0) * r_in, f32(s0) * r_in, -hz), v3(f32(c1) * r_in, f32(s1) * r_in, -hz)
-		mesh_builder_quad(&mb, i0f, o0f, o1f, i1f, col, 0.98)
-		mesh_builder_quad(&mb, o0b, i0b, i1b, o1b, col, 0.85)
-		mesh_builder_quad(&mb, o0b, o1b, o1f, o0f, col, -1.0)
-		mesh_builder_quad(&mb, i0f, i1f, i1b, i0b, col, -1.0)
-	}
 	return mb_upload(&mb)
 }
 
@@ -467,61 +405,16 @@ build_signpost_mesh :: proc() -> rl.Mesh {
 	return mb_upload(&mb)
 }
 
-// Towering SSX-style alpine race festival arch with twin steel towers, neon banner, and pennants.
-build_festival_arch_mesh :: proc() -> rl.Mesh {
-	mb: Mesh_Builder
-	steel := rl.Color{46, 54, 72, 255}
-	orange := oklch_color(0.76, 0.22, math.Turns(0.10))
-	cyan := oklch_color(0.82, 0.18, math.Turns(0.56))
-	gold := oklch_color(0.88, 0.19, math.Turns(0.23))
-	for side in SIDES {
-		mb_box(&mb, v3(side * 16.5, -4.0, 0), 1.8, 22.0, 1.8, steel)
-		mb_box(&mb, v3(side * 16.5, 4.0, 0), 2.2, 3.2, 2.2, orange)
-		mb_box(&mb, v3(side * 16.5, 11.0, 0), 2.2, 3.2, 2.2, cyan)
-	}
-	// Overhead truss banner
-	mb_box(&mb, v3(0, 14.5, 0), 36.0, 3.4, 1.2, orange)
-	mb_box(&mb, v3(0, 16.4, 0), 34.0, 0.7, 1.5, gold)
-	mb_box(&mb, v3(0, 14.0, 0), 34.0, 0.6, 1.5, cyan)
-	// Hanging festival pennants along the underside
-	for i in 0 ..< 9 {
-		px := -12.0 + f32(i) * 3.0
-		col := gold if (i % 2) == 0 else cyan
-		mesh_builder_triangle(&mb, v3(px - 0.85, 14.0, 0.4), v3(px + 0.85, 14.0, 0.4), v3(px, 11.6, 0.4), col, 0.96)
-		mesh_builder_triangle(&mb, v3(px + 0.85, 14.0, -0.4), v3(px - 0.85, 14.0, -0.4), v3(px, 11.6, -0.4), col, 0.86)
-	}
-	return mb_upload(&mb)
-}
-
-// Massive sculpted granite & snow natural bridge arch spanning high across an SSX canyon.
-build_rock_arch_mesh :: proc() -> rl.Mesh {
-	mb: Mesh_Builder
-	granite := oklch_color(0.36, 0.05, math.Turns(0.74))
-	snow_cap := rl.Color{246, 246, 255, 255}
-	segs :: 13
-	span :: f32(38.0)
-	height :: f32(36.0)
-	for i in 0 ..< segs {
-		u0 := f32(i) / f32(segs)
-		u1 := f32(i + 1) / f32(segs)
-		a0 := math.HALF_TURN * math.Turns(u0)
-		a1 := math.HALF_TURN * math.Turns(u1)
-		s0, c0 := math.sine_cosine(a0)
-		s1, c1 := math.sine_cosine(a1)
-		x0, y0 := -f32(c0) * span, f32(s0) * height - 4.0
-		x1, y1 := -f32(c1) * span, f32(s1) * height - 4.0
-		thick := f32(4.4) + 3.0 * (1.0 - f32(s0))
-		mb_box(&mb, v3((x0 + x1) * 0.5, (y0 + y1) * 0.5 - thick * 0.5, 0.0), fabs_f32(x1 - x0) + 5.8, thick + 3.2, 13.0, granite)
-		if f32(s0) > 0.35 {
-			mb_box(&mb, v3((x0 + x1) * 0.5, (y0 + y1) * 0.5 + thick * 0.42, 0.0), fabs_f32(x1 - x0) + 5.2, 2.0, 12.2, snow_cap)
-		}
-	}
-	return mb_upload(&mb)
-}
-
 load_world_models :: proc() {
 	if world_models_loaded do return
-	world_meshes[.Pine] = build_pine_mesh()
+	// Sculpted smooth-normal Blender assets loaded from standard Wavefront .obj embedded in .rodata!
+	world_meshes[.Pine] = load_obj_mesh(.Obj_Pine)
+	world_meshes[.Chalet] = load_obj_mesh(.Obj_Chalet)
+	world_meshes[.Lift_Cabin] = load_obj_mesh(.Obj_Lift_Cabin)
+	world_meshes[.Boost_Ring] = load_obj_mesh(.Obj_Boost_Ring)
+	world_meshes[.Festival_Arch] = load_obj_mesh(.Obj_Festival_Arch)
+	world_meshes[.Rock_Arch] = load_obj_mesh(.Obj_Rock_Arch)
+	// Compact secondary procedural props
 	world_meshes[.Rock] = build_rock_mesh()
 	world_meshes[.Cactus] = build_cactus_mesh()
 	world_meshes[.Mesa] = build_mesa_mesh()
@@ -538,13 +431,8 @@ load_world_models :: proc() {
 	world_meshes[.Pennant] = build_pennant_mesh()
 	world_meshes[.Boost_Chevron] = build_boost_chevron_mesh()
 	world_meshes[.Scarf_Link] = build_scarf_link_mesh()
-	world_meshes[.Chalet] = build_chalet_mesh()
 	world_meshes[.Lift_Pylon] = build_lift_pylon_mesh()
-	world_meshes[.Lift_Cabin] = build_lift_cabin_mesh()
-	world_meshes[.Boost_Ring] = build_boost_ring_mesh()
 	world_meshes[.Signpost] = build_signpost_mesh()
-	world_meshes[.Festival_Arch] = build_festival_arch_mesh()
-	world_meshes[.Rock_Arch] = build_rock_arch_mesh()
 
 	world_prop_material = rl.LoadMaterialDefault()
 	world_prop_material.shader = fog_shader

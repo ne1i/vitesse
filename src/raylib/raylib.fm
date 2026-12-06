@@ -70,6 +70,23 @@ RenderTexture :: struct {
 
 RenderTexture2D :: RenderTexture
 
+GlyphInfo :: struct {
+	value:    i32,
+	offsetX:  i32,
+	offsetY:  i32,
+	advanceX: i32,
+	image:    Image,
+}
+
+Font :: struct {
+	baseSize:     i32,
+	glyphCount:   i32,
+	glyphPadding: i32,
+	texture:      Texture2D,
+	recs:         [^]Rectangle,
+	glyphs:       [^]GlyphInfo,
+}
+
 Camera3D :: struct {
 	position:   Vector3,
 	target:     Vector3,
@@ -170,6 +187,8 @@ AudioCallback :: #type proc "c" (bufferData: rawptr, frames: u32)
 #assert(size_of(Image) == 24)
 #assert(size_of(Texture) == 20)
 #assert(size_of(RenderTexture) == 44)
+#assert(size_of(GlyphInfo) == 40)
+#assert(size_of(Font) == 48)
 #assert(size_of(Camera3D) == 44)
 #assert(size_of(Mesh) == 120)
 #assert(size_of(Shader) == 16)
@@ -197,8 +216,15 @@ MATERIAL_MAP_DIFFUSE :: 0
 SHADER_UNIFORM_FLOAT :: i32(0)
 SHADER_UNIFORM_VEC3  :: i32(2)
 
-TEXTURE_FILTER_POINT :: i32(0)
-TEXTURE_WRAP_CLAMP   :: i32(1)
+TEXTURE_FILTER_POINT    :: i32(0)
+TEXTURE_FILTER_BILINEAR :: i32(1)
+TEXTURE_WRAP_CLAMP      :: i32(1)
+
+BLEND_ALPHA    :: i32(0)
+BLEND_ADDITIVE :: i32(1)
+
+RL_TRIANGLES :: i32(0x0004)
+RL_QUADS     :: i32(0x0007)
 
 MOUSE_BUTTON_LEFT   :: i32(0)
 MOUSE_BUTTON_RIGHT  :: i32(1)
@@ -377,6 +403,11 @@ KEY_RIGHT_ALT     :: i32(346)
 	ColorLerp            :: proc "c" (color1: Color, color2: Color, factor: f32) -> Color ---
 	DrawText             :: proc "c" (text: cstring, posX: i32, posY: i32, fontSize: i32, color: Color) ---
 	MeasureText          :: proc "c" (text: cstring, fontSize: i32) -> i32 ---
+	LoadFontFromMemory   :: proc "c" (fileType: cstring, fileData: [^]u8, dataSize: i32, fontSize: i32, codepoints: [^]i32, codepointCount: i32) -> Font ---
+	DrawTextEx           :: proc "c" (font: Font, text: cstring, position: Vector2, fontSize: f32, spacing: f32, tint: Color) ---
+	MeasureTextEx        :: proc "c" (font: Font, text: cstring, fontSize: f32, spacing: f32) -> Vector2 ---
+	BeginBlendMode       :: proc "c" (mode: i32) ---
+	EndBlendMode         :: proc "c" () ---
 
 	// 3D primitives and models
 	DrawLine3D        :: proc "c" (startPos: Vector3, endPos: Vector3, color: Color) ---
@@ -415,4 +446,11 @@ KEY_RIGHT_ALT     :: i32(346)
 	rlGetShaderLocsDefault   :: proc "c" () -> [^]i32 ---
 	rlDrawRenderBatchActive  :: proc "c" () ---
 	rlReadScreenPixels       :: proc "c" (width: i32, height: i32) -> [^]u8 ---
+	rlBegin                  :: proc "c" (mode: i32) ---
+	rlEnd                    :: proc "c" () ---
+	rlVertex3f               :: proc "c" (x: f32, y: f32, z: f32) ---
+	rlTexCoord2f             :: proc "c" (u: f32, v: f32) ---
+	rlColor4ub               :: proc "c" (r: u8, g: u8, b: u8, a: u8) ---
+	rlEnableDepthMask        :: proc "c" () ---
+	rlDisableDepthMask       :: proc "c" () ---
 }

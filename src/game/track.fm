@@ -350,6 +350,7 @@ platform_color :: proc "contextless" (sample_index: int, strip_index: int) -> rl
 
 Mesh_Builder :: struct {
 	vertices: [^]f32,
+	normals:  [^]f32,
 	colors:   [^]u8,
 	count:    int,
 	capacity: int,
@@ -395,20 +396,25 @@ mesh_builder_quad :: proc(mb: ^Mesh_Builder, a: rl.Vector3, b: rl.Vector3, c: rl
 	mesh_builder_triangle(mb, a, c, d, col, shade)
 }
 
-mesh_builder_tri_grad :: proc(mb: ^Mesh_Builder, a, b, c: rl.Vector3, ca, cb, cc: rl.Color) {
+mesh_builder_tri_smooth :: proc(mb: ^Mesh_Builder, a, b, c, na, nb, nc: rl.Vector3, ca, cb, cc: rl.Color) {
 	if mb.count + 3 > mb.capacity {
 		new_cap := mb.capacity * 2 if mb.capacity > 0 else 65536
 		mb.vertices = ([^]f32)(rl.MemRealloc(rawptr(mb.vertices), u32(new_cap * 3 * size_of(f32))))
+		mb.normals = ([^]f32)(rl.MemRealloc(rawptr(mb.normals), u32(new_cap * 3 * size_of(f32))))
 		mb.colors = ([^]u8)(rl.MemRealloc(rawptr(mb.colors), u32(new_cap * 4)))
 		mb.capacity = new_cap
 	}
 	verts := [3]rl.Vector3{a, b, c}
+	norms := [3]rl.Vector3{na, nb, nc}
 	cols := [3]rl.Color{ca, cb, cc}
 	for k in 0 ..< 3 {
 		base_v := mb.count * 3
 		mb.vertices[base_v] = verts[k].x
 		mb.vertices[base_v + 1] = verts[k].y
 		mb.vertices[base_v + 2] = verts[k].z
+		mb.normals[base_v] = norms[k].x
+		mb.normals[base_v + 1] = norms[k].y
+		mb.normals[base_v + 2] = norms[k].z
 		base_c := mb.count * 4
 		mb.colors[base_c] = cols[k].r
 		mb.colors[base_c + 1] = cols[k].g
@@ -418,9 +424,9 @@ mesh_builder_tri_grad :: proc(mb: ^Mesh_Builder, a, b, c: rl.Vector3, ca, cb, cc
 	}
 }
 
-mesh_builder_quad_grad :: proc(mb: ^Mesh_Builder, a, b, c, d: rl.Vector3, ca, cb, cc, cd: rl.Color) {
-	mesh_builder_tri_grad(mb, a, b, c, ca, cb, cc)
-	mesh_builder_tri_grad(mb, a, c, d, ca, cc, cd)
+mesh_builder_quad_smooth :: proc(mb: ^Mesh_Builder, a, b, c, d, na, nb, nc, nd: rl.Vector3, ca, cb, cc, cd: rl.Color) {
+	mesh_builder_tri_smooth(mb, a, b, c, na, nb, nc, ca, cb, cc)
+	mesh_builder_tri_smooth(mb, a, c, d, na, nc, nd, ca, cc, cd)
 }
 
 sample_point :: proc "contextless" (sm: ^Sample, x: f32, y: f32) -> rl.Vector3 {

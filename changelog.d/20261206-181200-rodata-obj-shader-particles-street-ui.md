@@ -1,0 +1,3 @@
+type: Changed
+
+**Registre d'assets `.rodata`, maillages Blender `.obj`, shader lissé sans répétition, particules par shader et interface street/grunge** : centralise les assets standards (`.obj`, `.ttf`, `.png`) dans `.rodata` via `assets.fm`, remplace les décors cubiques par 6 modèles Blender lissés (`rock_arch`, `festival_arch`, `boost_ring`, `chalet`, `lift_cabin`, `pine`), lisse l'éclairage par normales analytiques et bruit FBM apériodique, remplace les particules cubiques par des traînées lumineuses et nuages de neige par shader, et habille l'interface avec la police `Rubik-BlackItalic` et des panneaux inclinés.

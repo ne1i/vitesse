@@ -509,13 +509,16 @@ build_mountain_mesh :: proc() {
 		return base
 	}
 
-	// Precompute smooth vertex heights & perceptual OKLab colors once per grid vertex!
+	// Precompute smooth vertex heights, analytical normals, and perceptual OKLab colors!
 	alloc := os.heap_allocator()
 	stride := MT_GRID_X + 1
 	vcount := stride * (MT_GRID_Z + 1)
 	vh, err_h := memory.make_slice(f32, vcount, alloc)
 	assert(err_h == .None)
 	defer memory.free_slice(vh, alloc)
+	vn, err_n := memory.make_slice(rl.Vector3, vcount, alloc)
+	assert(err_n == .None)
+	defer memory.free_slice(vn, alloc)
 	vc, err_c := memory.make_slice(rl.Color, vcount, alloc)
 	assert(err_c == .None)
 	defer memory.free_slice(vc, alloc)
@@ -525,8 +528,10 @@ build_mountain_mesh :: proc() {
 		for ix in 0 ..= MT_GRID_X {
 			x := -MT_HALF_X + f32(ix) * dx
 			h := mountain_height(x, z)
+			n := mountain_normal(x, z)
 			idx := iz * stride + ix
 			vh[idx] = h
+			vn[idx] = v3(n.x, n.y, n.z)
 			vc[idx] = vert_color(x, z, h)
 		}
 	}
@@ -545,7 +550,7 @@ build_mountain_mesh :: proc() {
 			p10 := v3(x1, vh[i10], z0)
 			p01 := v3(x0, vh[i01], z1)
 			p11 := v3(x1, vh[i11], z1)
-			mesh_builder_quad_grad(&mb, p00, p01, p11, p10, vc[i00], vc[i01], vc[i11], vc[i10])
+			mesh_builder_quad_smooth(&mb, p00, p01, p11, p10, vn[i00], vn[i01], vn[i11], vn[i10], vc[i00], vc[i01], vc[i11], vc[i10])
 		}
 	}
 
@@ -1193,13 +1198,8 @@ draw_mountain_world :: proc(t_raw: f32) {
 		quad_3d(v3(rmp.x - hw, ly - 0.1, lz - 4.2), v3(rmp.x + hw, ly - 0.1, lz - 4.2), v3(rmp.x + hw, ly, lz - 2.2), v3(rmp.x - hw, ly, lz - 2.2), rl.Color{255, 212, 60, 255})
 	}
 
-	// 6. Burst Particles (#soa)
-	for i in 0 ..< MAX_PARTICLES {
-		life := particles[i].life
-		if life <= 0.0 do continue
-		sz := particles[i].size * (life / particles[i].max_life)
-		rl.DrawCube(particles[i].pos, sz, sz, sz, particles[i].color)
-	}
+	// 6. Shader-Powered Burst Particles (#soa glowing spark streaks & cel-ink snow puffs)
+	draw_particles_3d(game_camera)
 
 	// 7. Textured Sculpted Blender Rider — FIXED board pitch (+mt_rider.pitch) + terrain bank roll!
 	psi_rad := f32(mt_rider.heading) * f32(math.TAU)
@@ -1220,20 +1220,20 @@ draw_mountain_hud :: proc() {
 	alt := int(fmax_f32(0.0, mt_rider.pos.y))
 	zone := mountain_zone_name(mt_rider.pos.x, mt_rider.pos.z)
 
-	// Top-left: Zone, Altitude, Score, Active Combo
-	rl.DrawRectangleRounded(rl.Rectangle{18, 16, 360, 124}, 0.14, 6, rl.Color{14, 16, 34, 185})
-	draw_text_shadow(zone, 32, 26, 22, rl.Color{110, 245, 200, 255})
-	draw_text_shadow(frame_format("ALTITUDE {} m", alt), 32, 54, 20, rl.WHITE)
-	draw_text_shadow(frame_format("SCORE  {}", mt_rider.score), 32, 82, 24, rl.Color{255, 220, 80, 255})
+	// Top-left: Skewed Lethal League / Street-Grunge Zone, Altitude, Score, Combo Card
+	draw_skew_panel(18.0, 16.0, 385.0, 128.0, 18.0, rl.Color{16, 18, 34, 218}, rl.Color{255, 118, 36, 255})
+	draw_text_shadow(zone, 44, 24, 22, rl.Color{90, 248, 220, 255})
+	draw_text_shadow(frame_format("ALT {} m", alt), 42, 52, 19, rl.Color{235, 240, 255, 255})
+	draw_text_shadow(frame_format("SCORE  {}", mt_rider.score), 38, 78, 25, rl.Color{255, 224, 72, 255})
 	if mt_rider.combo_pts > 0 {
-		draw_text_shadow(frame_format("COMBO  {} x{}", mt_rider.combo_pts, mt_rider.combo_mult), 32, 110, 20, rl.Color{255, 130, 60, 255})
+		draw_text_shadow(frame_format("COMBO  {} x{}", mt_rider.combo_pts, mt_rider.combo_mult), 36, 108, 21, rl.Color{255, 118, 48, 255})
 	}
 
-	// Top-right: Live 2D Mountain Mini-Map
-	mm_s: i32 = 176
-	mm_x := w - mm_s - 20
-	mm_y: i32 = 38
-	rl.DrawRectangleRounded(rl.Rectangle{f32(mm_x - 6), f32(mm_y - 6), f32(mm_s + 12), f32(mm_s + 26)}, 0.10, 6, rl.Color{14, 16, 34, 195})
+	// Top-right: Skewed Neon-Trimmed Live 2D Mountain Mini-Map
+	mm_s: i32 = 172
+	mm_x := w - mm_s - 26
+	mm_y: i32 = 34
+	draw_skew_panel(f32(mm_x - 14), f32(mm_y - 10), f32(mm_s + 24), f32(mm_s + 34), 10.0, rl.Color{16, 18, 34, 215}, rl.Color{70, 232, 255, 255})
 	map_pt :: proc "contextless" (wx, wz: f32, mm_x, mm_y, mm_s: i32) -> (i32, i32) {
 		ux := (wx + MT_HALF_X) / (2.0 * MT_HALF_X)
 		uz := (wz - MT_MIN_Z) / (MT_MAX_Z - MT_MIN_Z)
@@ -1244,59 +1244,78 @@ draw_mountain_hud :: proc() {
 		z1 := z0 + 44.0
 		px0, py0 := map_pt(mt_park_trail_x(z0), z0, mm_x, mm_y, mm_s)
 		px1, py1 := map_pt(mt_park_trail_x(z1), z1, mm_x, mm_y, mm_s)
-		rl.DrawLine(px0, py0, px1, py1, rl.Color{255, 150, 60, 220})
+		rl.DrawLine(px0, py0, px1, py1, rl.Color{255, 148, 54, 230})
 		wx0, wy0 := map_pt(mt_west_trail_x(z0), z0, mm_x, mm_y, mm_s)
 		wx1, wy1 := map_pt(mt_west_trail_x(z1), z1, mm_x, mm_y, mm_s)
-		rl.DrawLine(wx0, wy0, wx1, wy1, rl.Color{90, 190, 255, 200})
+		rl.DrawLine(wx0, wy0, wx1, wy1, rl.Color{86, 200, 255, 210})
 		ex0, ey0 := map_pt(mt_east_trail_x(z0), z0, mm_x, mm_y, mm_s)
 		ex1, ey1 := map_pt(mt_east_trail_x(z1), z1, mm_x, mm_y, mm_s)
-		rl.DrawLine(ex0, ey0, ex1, ey1, rl.Color{245, 90, 90, 200})
+		rl.DrawLine(ex0, ey0, ex1, ey1, rl.Color{250, 82, 82, 210})
 	}
 	for i in 0 ..< mt_world.rail_count {
 		rx, ry := map_pt(mt_world.rails[i].a.x, mt_world.rails[i].a.z, mm_x, mm_y, mm_s)
-		rl.DrawCircle(rx, ry, 2.5, rl.Color{255, 220, 60, 230})
+		rl.DrawCircle(rx, ry, 2.8, rl.Color{255, 224, 64, 240})
 	}
 	plx, ply := map_pt(mt_rider.pos.x, mt_rider.pos.z, mm_x, mm_y, mm_s)
 	sh, ch := math.sine_cosine(mt_rider.heading)
-	rl.DrawCircle(plx, ply, 4.5, rl.Color{110, 255, 200, 255})
-	rl.DrawLine(plx, ply, plx + i32(f32(sh) * 11.0), ply + i32(f32(ch) * 11.0), rl.WHITE)
-	draw_text_center("MONT VITESSE", mm_x + mm_s / 2, mm_y + mm_s + 2, 14, rl.Color{195, 210, 235, 255})
+	rl.DrawCircle(plx, ply, 5.0, rl.Color{100, 255, 215, 255})
+	rl.DrawLine(plx, ply, plx + i32(f32(sh) * 12.0), ply + i32(f32(ch) * 12.0), rl.WHITE)
+	draw_text_center("MONT VITESSE", mm_x + mm_s / 2, mm_y + mm_s + 2, 15, rl.Color{215, 226, 245, 255})
 
-	// Bottom-left: Speed, Boost bar, and exhaustive Ride_Stance badge!
-	st := frame_format("{}", spd_kmh)
-	sw := measure_text_f(st, 78)
-	draw_text_shadow(st, 28, hh - 138, 78, rl.Color{255, 130, 50, 255} if mt_rider.boosting else rl.WHITE)
-	draw_text_shadow("km/h", 28 + sw + 10, hh - 98, 28, rl.WHITE)
-
-	bw: i32 = 340
-	bx: i32 = 28
-	by := hh - 50
-	rl.DrawRectangle(bx - 3, by - 3, bw + 6, 24, rl.Color{0, 0, 0, 140})
-	rl.DrawRectangle(bx, by, i32(f32(bw) * mt_rider.meter), 18, rl.Color{0, 205, 255, 255})
-	draw_text_shadow("BOOST [MAJ]", bx, by - 22, 18, rl.WHITE)
-
+	// Bottom-left: Skewed Street Speedometer, Segmented Diagonal Boost Bar, and Ride_Stance Tag!
 	stance_label := "CARVE"
-	stance_col := rl.Color{160, 235, 255, 255}
+	stance_col := rl.Color{110, 240, 255, 255}
 	switch s in mt_rider.stance {
 	case Stance_Carve:
-		if s.tuck { stance_label = "AERO"; stance_col = rl.Color{150, 255, 150, 255} }
+		if s.tuck { stance_label = "AERO"; stance_col = rl.Color{140, 255, 150, 255} }
 	case Stance_Air:
 		stance_label = "BIG AIR" if s.from_lip else "EN L'AIR"
-		stance_col = rl.Color{255, 160, 255, 255}
+		stance_col = rl.Color{255, 130, 245, 255}
 	case Stance_Grind:
 		stance_label = "DARKSLIDE RAIL !" if s.darkslide else "SKY-RAIL GRIND !"
-		stance_col = rl.Color{255, 105, 36, 255} if s.darkslide else rl.Color{255, 224, 72, 255}
+		stance_col = rl.Color{255, 102, 34, 255} if s.darkslide else rl.Color{255, 224, 68, 255}
 	case Stance_Powerslide:
 		stance_label = "POWERSLIDE !"
-		stance_col = rl.Color{90, 240, 255, 255}
+		stance_col = rl.Color{70, 245, 255, 255}
 	case Stance_Darkslide:
 		stance_label = "DARKSLIDE !"
-		stance_col = rl.Color{255, 115, 40, 255}
+		stance_col = rl.Color{255, 112, 38, 255}
 	}
-	draw_text_shadow(stance_label, bx + bw - measure_text_f(stance_label, 18), by - 22, 18, stance_col)
 
-	bar := "1-4 : zones   Ctrl : powerslide   E : darkslide   Espace : ollie   F2 : stop-motion   R : sommet"
-	draw_text_shadow(bar, w - measure_text_f(bar, 16) - 20, hh - 26, 16, rl.Color{225, 235, 252, 235})
+	st := frame_format("{}", spd_kmh)
+	sw := measure_text_f(st, 82)
+	draw_text_shadow(st, 28, hh - 144, 82, rl.Color{255, 126, 48, 255} if mt_rider.boosting else rl.WHITE)
+	draw_text_shadow("KM/H", 34 + sw, hh - 102, 26, rl.Color{255, 215, 95, 255})
+
+	// Skewed segmented arcade boost bar
+	bw: f32 = 340.0
+	bx: f32 = 28.0
+	by := f32(hh - 54)
+	draw_skew_quad(bx + 4.0, by + 4.0, bw + 6.0, 24.0, 12.0, rl.Color{8, 8, 18, 215})
+	draw_skew_quad(bx, by, bw + 6.0, 24.0, 12.0, rl.Color{20, 24, 44, 235})
+	segs :: 12
+	seg_w := (bw - f32(segs - 1) * 4.0) / f32(segs)
+	for s_idx in 0 ..< segs {
+		frac := f32(s_idx) / f32(segs)
+		if mt_rider.meter > frac {
+			sc := rl.Color{255, 118, 36, 255} if mt_rider.boosting else (rl.Color{255, 222, 64, 255} if s_idx >= 9 else rl.Color{46, 226, 255, 255})
+			draw_skew_quad(bx + 4.0 + f32(s_idx) * (seg_w + 4.0), by + 4.0, seg_w, 16.0, 8.0, sc)
+		}
+	}
+	draw_text_shadow("BOOST [MAJ]", i32(bx) + 6, i32(by) - 24, 18, rl.WHITE)
+	// Skewed neon stance tag on top-right of boost bar
+	stw := f32(measure_text_f(stance_label, 18)) + 26.0
+	stx := bx + bw - stw + 10.0
+	sty := by - 28.0
+	draw_skew_quad(stx + 3.0, sty + 3.0, stw, 24.0, 8.0, rl.Color{8, 8, 18, 220})
+	draw_skew_quad(stx, sty, stw, 24.0, 8.0, stance_col)
+	draw_text_f(stance_label, i32(stx) + 14, i32(sty) + 3, 18, rl.Color{14, 16, 28, 255})
+
+	// Bottom-right sleek controls strip
+	bar := "1-4 zones  |  Ctrl powerslide  |  E darkslide  |  Espace ollie  |  F2 stop-motion  |  R sommet"
+	bar_w := f32(measure_text_f(bar, 16)) + 34.0
+	draw_skew_quad(f32(w) - bar_w - 14.0, f32(hh - 34), bar_w, 24.0, 10.0, rl.Color{14, 16, 30, 195})
+	draw_text_f(bar, w - i32(bar_w) + 4, hh - 30, 16, rl.Color{230, 238, 255, 240})
 
 	draw_popups()
 }

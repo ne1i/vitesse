@@ -610,6 +610,15 @@ test_mountain_and_formula_features :: proc() {
 	_, is_air := game.mt_rider.stance.(game.Stance_Air)
 	check_cond(is_air, "stance Air apres ollie")
 	check_cond(game.mt_world.ring_count >= 30, "chaine d'anneaux balistiques generee")
+
+	// 4. Verify compile-time .rodata asset manifest (standard .obj, .png, .ttf)
+	check_cond(len(game.asset_bytes(.Street_Font_Ttf)) > 10000, "rodata street_font.ttf")
+	check_cond(len(game.asset_bytes(.Obj_Rock_Arch)) > 1000, "rodata rock_arch.obj")
+	check_cond(len(game.asset_bytes(.Obj_Festival_Arch)) > 1000, "rodata festival_arch.obj")
+	check_cond(len(game.asset_bytes(.Obj_Boost_Ring)) > 1000, "rodata boost_ring.obj")
+	check_cond(len(game.asset_bytes(.Obj_Chalet)) > 1000, "rodata chalet.obj")
+	check_cond(len(game.asset_bytes(.Obj_Lift_Cabin)) > 1000, "rodata lift_cabin.obj")
+	check_cond(len(game.asset_bytes(.Obj_Pine)) > 1000, "rodata pine.obj")
 }
 
 main :: proc() -> int {

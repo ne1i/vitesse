@@ -159,8 +159,20 @@ ascii_equal_fold :: proc "contextless" (first, second: string) -> bool {
 	return true
 }
 
-draw_text_f    :: proc(text: string, x, y, size: i32, color: rl.Color) { rl.DrawText(to_cstring(text), x, y, size, color) }
-measure_text_f :: proc(text: string, size: i32) -> i32                 { return rl.MeasureText(to_cstring(text), size) }
+draw_text_f :: proc(text: string, x, y, size: i32, color: rl.Color) {
+	if street_font_loaded {
+		rl.DrawTextEx(street_font, to_cstring(text), rl.Vector2{f32(x), f32(y)}, f32(size), f32(size) * 0.03, color)
+	} else {
+		rl.DrawText(to_cstring(text), x, y, size, color)
+	}
+}
+
+measure_text_f :: proc(text: string, size: i32) -> i32 {
+	if street_font_loaded {
+		return i32(rl.MeasureTextEx(street_font, to_cstring(text), f32(size), f32(size) * 0.03).x + 0.5)
+	}
+	return rl.MeasureText(to_cstring(text), size)
+}
 
 encode_utf8_codepoint :: proc "contextless" (codepoint: i32, out: ^[4]u8) -> int {
 	if codepoint <= 0 do return 0

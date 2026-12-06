@@ -267,13 +267,8 @@ draw_world :: proc(s_view: f32, p: ^Player, draw_player_flag: bool, draw_ghost_f
 		}
 	}
 
-	// Burst particles (Formula #soa[MAX_PARTICLES]Particle)
-	for i in 0 ..< MAX_PARTICLES {
-		life := particles[i].life
-		if life <= 0.0 do continue
-		sz := particles[i].size * (life / particles[i].max_life)
-		rl.DrawCube(particles[i].pos, sz, sz, sz, particles[i].color)
-	}
+	// Burst particles (Formula #soa shader-powered spark streaks & cel-ink snow puffs)
+	draw_particles_3d(game_camera)
 
 	// Player and ground shadow
 	if p != nil && draw_player_flag {

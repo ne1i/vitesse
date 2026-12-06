@@ -11,8 +11,7 @@
 #import "std:text/strconv"
 rl :: #import "../raylib"
 
-RIDER_MODEL_HEADER :: #load("../../rider_model.h")
-RIDER_ATLAS_PNG    :: #load("../../assets/rider_atlas.png")
+// Rider model & pixel-art atlas are loaded from the central .rodata asset manifest (assets.fm).
 
 RIDER_PART_SYMBOLS :: [Rider_Part]string{
 	.Board    = "RP_BOARD",
@@ -139,25 +138,25 @@ load_rider :: proc() {
 		"  vec3 V=normalize(viewPos - wPos);\n" +
 		"  vec3 L=normalize(vec3(0.35, 0.80, 0.50));\n" +
 		"  float ndl=dot(N, L);\n" +
-		"  // Lethal League Blaze 2-band cel shading + halftone shadow + bold ink silhouette rim + sunset highlight!\n" +
-		"  float cel=smoothstep(0.06, 0.18, ndl);\n" +
-		"  float hi=smoothstep(0.62, 0.72, ndl);\n" +
-		"  float ht=halftone(gl_FragCoord.xy, 0.34);\n" +
-		"  vec3 shad=tex * mix(vec3(0.54, 0.50, 0.72), vec3(0.66, 0.62, 0.80), ht);\n" +
-		"  vec3 lit=mix(shad, tex * 1.08, cel);\n" +
-		"  lit=mix(lit, tex * 1.24 + vec3(0.06, 0.04, 0.01), hi);\n" +
+		"  // Lethal League Blaze cel shading + smooth halftone shadow + crisp ink outline + sunset rim!\n" +
+		"  float cel=smoothstep(-0.04, 0.24, ndl);\n" +
+		"  float hi=smoothstep(0.56, 0.80, ndl);\n" +
+		"  float ht=halftone(gl_FragCoord.xy, 0.30);\n" +
+		"  vec3 shad=tex * mix(vec3(0.58, 0.55, 0.76), vec3(0.70, 0.66, 0.84), ht);\n" +
+		"  vec3 lit=mix(shad, tex * 1.02, cel);\n" +
+		"  lit=mix(lit, tex * 1.12 + vec3(0.03, 0.018, 0.005), hi);\n" +
 		"  float fres=1.0 - clamp(abs(dot(N, V)), 0.0, 1.0);\n" +
-		"  // Crisp dark ink comic outline on grazing silhouette, warm sunset rim on sunlit crest\n" +
-		"  float ink=smoothstep(0.72, 0.86, fres);\n" +
-		"  lit=mix(lit, lit * 0.22, ink * (1.0 - hi * 0.75));\n" +
-		"  lit+=vec3(1.0, 0.72, 0.32) * smoothstep(0.56, 0.76, fres) * cel * 0.42;\n" +
+		"  float ink=smoothstep(0.72, 0.88, fres);\n" +
+		"  lit=mix(lit, lit * 0.26, ink * (1.0 - hi * 0.70));\n" +
+		"  lit+=vec3(1.0, 0.70, 0.34) * smoothstep(0.58, 0.78, fres) * cel * 0.30;\n" +
+		"  lit=lit / (1.0 + max(lit - vec3(0.76), vec3(0.0)) * 0.45);\n" +
 		"  float dist=length(wPos - viewPos); float fo=1.0 - exp(-pow(dist * fogDensity, 2.0));\n" +
 		"  finalColor=vec4(mix(lit, fogColor, clamp(fo, 0.0, 1.0)), colDiffuse.a);\n" +
 		"}\n"
 
 	rider_shader = rl.LoadShaderFromMemory(to_cstring(vs), to_cstring(fs))
 
-	atlas_bytes: []u8 = RIDER_ATLAS_PNG
+	atlas_bytes := asset_bytes(.Rider_Atlas_Png)
 	atlas_img := rl.LoadImageFromMemory(".png", &atlas_bytes[0], i32(len(atlas_bytes)))
 	rider_texture = rl.LoadTextureFromImage(atlas_img)
 	rl.UnloadImage(atlas_img)
@@ -168,7 +167,7 @@ load_rider :: proc() {
 	loc_rider_fogc = rl.GetShaderLocation(rider_shader, "fogColor")
 	loc_rider_fogd = rl.GetShaderLocation(rider_shader, "fogDensity")
 
-	header_bytes: []u8 = RIDER_MODEL_HEADER
+	header_bytes := asset_bytes(.Rider_Model_H)
 	header_text := string(header_bytes)
 	rig_shin = parse_header_define_f32(header_text, "#define RIG_SHIN", 0.440)
 	rig_thigh = parse_header_define_f32(header_text, "#define RIG_THIGH", 0.440)

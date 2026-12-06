@@ -51,6 +51,48 @@ trigger_flash :: proc "contextless" (color: rl.Color, amount: f32) {
 	screen_flash = amount
 }
 
+particle_shader: rl.Shader
+particle_shader_ready: bool
+
+PARTICLE_VS :: "#version 330\n" +
+	"in vec3 vertexPosition; in vec2 vertexTexCoord; in vec4 vertexColor;\n" +
+	"uniform mat4 mvp;\n" +
+	"out vec2 fragUv; out vec4 fragCol;\n" +
+	"void main(){ fragUv=vertexTexCoord; fragCol=vertexColor; gl_Position=mvp*vec4(vertexPosition,1.0); }\n"
+
+PARTICLE_FS :: "#version 330\n" +
+	"in vec2 fragUv; in vec4 fragCol;\n" +
+	"out vec4 finalColor;\n" +
+	"void main(){\n" +
+	"  vec2 p=(fragUv - 0.5) * 2.0;\n" +
+	"  float r=length(p);\n" +
+	"  if(r > 1.0) discard;\n" +
+	"  float cmax=max(fragCol.r, max(fragCol.g, fragCol.b));\n" +
+	"  float cmin=min(fragCol.r, min(fragCol.g, fragCol.b));\n" +
+	"  float sat=cmax - cmin;\n" +
+	"  if(sat > 0.22){\n" +
+	"    // Glowing energy spark / hoop burst streak: hot white-gold core + neon halo!\n" +
+	"    float core=smoothstep(0.68, 0.0, r);\n" +
+	"    float halo=smoothstep(1.0, 0.12, r);\n" +
+	"    vec3 col=mix(fragCol.rgb * 1.15, vec3(1.0, 0.98, 0.88), core * 0.85);\n" +
+	"    finalColor=vec4(col, halo * fragCol.a);\n" +
+	"  } else {\n" +
+	"    // Stylized Lethal League / Spider-Verse cel-shaded snow puff with crisp ink ring!\n" +
+	"    float ink=smoothstep(0.76, 0.92, r);\n" +
+	"    float shad=smoothstep(-0.35, 0.45, p.y);\n" +
+	"    vec3 puff=mix(fragCol.rgb, fragCol.rgb * vec3(0.76, 0.80, 0.96), shad * 0.55);\n" +
+	"    puff=mix(puff, vec3(0.16, 0.18, 0.30), ink * 0.72);\n" +
+	"    float edge=smoothstep(1.0, 0.88, r);\n" +
+	"    finalColor=vec4(puff, edge * fragCol.a * 0.92);\n" +
+	"  }\n" +
+	"}\n"
+
+load_particle_shader :: proc() {
+	if particle_shader_ready do return
+	particle_shader = rl.LoadShaderFromMemory(to_cstring(PARTICLE_VS), to_cstring(PARTICLE_FS))
+	particle_shader_ready = true
+}
+
 spawn_particle :: proc "contextless" (pos: rl.Vector3, vel: rl.Vector3, life: f32, size: f32, color: rl.Color) {
 	idx := particle_index
 	particle_index = (particle_index + 1) % MAX_PARTICLES
@@ -62,4 +104,63 @@ spawn_particle :: proc "contextless" (pos: rl.Vector3, vel: rl.Vector3, life: f3
 		size     = size,
 		color    = color,
 	}
+}
+
+// Renders all #soa particles as shader-powered glowing velocity-streaks (sparks)
+// and cel-ink-outlined billowing snow puffs — zero plain cubes!
+draw_particles_3d :: proc(cam: rl.Camera3D) {
+	if !particle_shader_ready do return
+	fwd := v3_norm(v3_sub(cam.target, cam.position))
+	right := v3_norm(v3_cross(fwd, cam.up))
+	up := v3_cross(right, fwd)
+
+	rl.EndShaderMode()
+	rl.BeginShaderMode(particle_shader)
+	rl.rlDisableDepthMask()
+	rl.rlBegin(rl.RL_QUADS)
+	for i in 0 ..< MAX_PARTICLES {
+		life := particles[i].life
+		if life <= 0.0 do continue
+		k := clamp_f32(life / fmax_f32(particles[i].max_life, 0.01), 0.0, 1.0)
+		pos := particles[i].pos
+		vel := particles[i].vel
+		col := particles[i].color
+		cmax := max(col.r, max(col.g, col.b))
+		cmin := min(col.r, min(col.g, col.b))
+		is_spark := (cmax - cmin) > 55
+		alpha := u8(clamp_f32(k * 255.0, 0.0, 255.0))
+
+		ax: rl.Vector3
+		ay: rl.Vector3
+		if is_spark && v3_len(vel) > 1.5 {
+			// Stretch spark quad along its 3D velocity vector for crisp anime/arcade energy streaks!
+			vdir := v3_norm(vel)
+			side := v3_cross(vdir, fwd)
+			if v3_len(side) < 1e-3 do side = right
+			else do side = v3_norm(side)
+			w := particles[i].size * (0.55 + 0.65 * k)
+			l := w * clamp_f32(v3_len(vel) * 0.28, 1.6, 4.2)
+			ax = v3_scale(side, w)
+			ay = v3_scale(vdir, l)
+		} else {
+			// Billowing stylized cel-shaded snow puff!
+			r := particles[i].size * (1.85 - 0.65 * k)
+			ax = v3_scale(right, r)
+			ay = v3_scale(up, r)
+		}
+
+		p0 := v3_sub(v3_sub(pos, ax), ay)
+		p1 := v3_sub(v3_add(pos, ax), ay)
+		p2 := v3_add(v3_add(pos, ax), ay)
+		p3 := v3_add(v3_sub(pos, ax), ay)
+		rl.rlColor4ub(col.r, col.g, col.b, alpha)
+		rl.rlTexCoord2f(0.0, 0.0); rl.rlVertex3f(p0.x, p0.y, p0.z)
+		rl.rlTexCoord2f(1.0, 0.0); rl.rlVertex3f(p1.x, p1.y, p1.z)
+		rl.rlTexCoord2f(1.0, 1.0); rl.rlVertex3f(p2.x, p2.y, p2.z)
+		rl.rlTexCoord2f(0.0, 1.0); rl.rlVertex3f(p3.x, p3.y, p3.z)
+	}
+	rl.rlEnd()
+	rl.rlEnableDepthMask()
+	rl.EndShaderMode()
+	rl.BeginShaderMode(fog_shader)
 }
