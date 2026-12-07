@@ -37,10 +37,11 @@ test: $(SOURCES) $(wildcard tests/*.fm)
 	$(FORMULA) $(FORMULA_FLAGS) --out "$$d" build build.fm -D TARGET=test $(BUILD_DEFINES) && \
 	HOME="$$d" XDG_DATA_HOME="$$d/data" "$$d/level_test"; r=$$?; rm -rf "$$d"; exit $$r
 
-# exécutables à distribuer : Linux portable + Windows (.exe)
+# exécutables à distribuer : Linux portable + Windows (.exe et archive .zip autonome)
 dist:
 	mkdir -p dist
 	install -m755 $$(nix build path:.#portable --no-link --print-out-paths)/bin/vitesse-linux-x86_64 dist/
 	install -m755 $$(nix build path:.#windows --no-link --print-out-paths)/bin/vitesse.exe dist/
+	install -m644 $$(nix build path:.#windows-zip --no-link --print-out-paths)/vitesse-windows-x86_64.zip dist/
 
 .PHONY: release check assets run clean test dist

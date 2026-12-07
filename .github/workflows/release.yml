@@ -24,6 +24,7 @@ jobs:
           mkdir out
           install -m755 "$(nix build .#portable --no-link --print-out-paths)/bin/vitesse-linux-x86_64" out/
           install -m755 "$(nix build .#windows --no-link --print-out-paths)/bin/vitesse.exe" out/vitesse-windows.exe
+          install -m644 "$(nix build .#windows-zip --no-link --print-out-paths)/vitesse-windows-x86_64.zip" out/vitesse-windows-x86_64.zip
 
       - name: Release
         env:

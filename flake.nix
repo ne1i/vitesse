@@ -28,6 +28,10 @@
       if builtins.pathExists ./BUILD
       then nixpkgs.lib.strings.trim (builtins.readFile ./BUILD)
       else "0";
+    updaterEnabled =
+      if build != "0"
+      then "true"
+      else "false";
 
     gameSrc = pkgs.lib.fileset.toSource {
       root = ./.;
@@ -103,7 +107,7 @@
         mkdir -p build
         formula --release --out build build build.fm \
           -D ELF_INTERPRETER=/lib64/ld-linux-x86-64.so.2 \
-          -D VITESSE_UPDATER=true \
+          -D VITESSE_UPDATER=${updaterEnabled} \
           -D VITESSE_BUILD=${build} \
           -D OUTPUT_NAME=vitesse-linux-x86_64
         runHook postBuild
@@ -127,7 +131,7 @@
         runHook preBuild
         mkdir -p build
         formula --target windows --release --out build build build.fm \
-          -D VITESSE_UPDATER=true \
+          -D VITESSE_UPDATER=${updaterEnabled} \
           -D VITESSE_BUILD=${build}
         runHook postBuild
       '';
@@ -139,6 +143,53 @@
       dontPatchELF = true;
       dontPatchShebangs = true;
     };
+
+    # raylib.dll (Windows x86_64) compilée depuis les mêmes sources que pkgs.raylib,
+    # sans dépendance DLL MinGW externe (uniquement des DLL système Windows)
+    raylibWinDll = let
+      mingwCC = pkgs.pkgsCross.mingw-msvcrt-x86_64.stdenv.cc;
+    in
+      pkgs.stdenvNoCC.mkDerivation {
+        pname = "raylib-win64-dll";
+        inherit (pkgs.raylib) version src;
+        nativeBuildInputs = [mingwCC];
+        buildPhase = ''
+          runHook preBuild
+          cd src
+          mkdir -p obj
+          CFLAGS="-O2 -s -DPLATFORM_DESKTOP_GLFW -DBUILD_LIBTYPE_SHARED -DGRAPHICS_API_OPENGL_33 -I. -Iexternal/glfw/include"
+          pids=""
+          for f in rcore rshapes rtextures rtext rmodels raudio rglfw; do
+            x86_64-w64-mingw32-gcc $CFLAGS -c "$f.c" -o "obj/$f.o" &
+            pids="$pids $!"
+          done
+          for p in $pids; do
+            wait "$p"
+          done
+          x86_64-w64-mingw32-gcc -shared -s -o raylib.dll obj/*.o \
+            -static-libgcc -Wl,--exclude-all-symbols \
+            -lopengl32 -lgdi32 -lwinmm -lshell32 -lole32
+          runHook postBuild
+        '';
+        installPhase = ''
+          runHook preInstall
+          install -Dm644 raylib.dll $out/bin/raylib.dll
+          runHook postInstall
+        '';
+      };
+
+    # archive Windows autonome : vitesse.exe + raylib.dll (aucune autre DLL requise)
+    windowsZip =
+      pkgs.runCommand "vitesse-windows-zip" {
+        nativeBuildInputs = [pkgs.zip];
+      } ''
+        mkdir -p vitesse "$out"
+        cp ${windowsPkg}/bin/vitesse.exe vitesse/vitesse.exe
+        cp ${raylibWinDll}/bin/raylib.dll vitesse/raylib.dll
+        chmod 755 vitesse/vitesse.exe
+        chmod 644 vitesse/raylib.dll
+        zip -r "$out/vitesse-windows-x86_64.zip" vitesse
+      '';
 
     # paquet installé (nix profile) : un lanceur exécute une copie modifiable de l'exécutable portable
     # (~/.local/share/vitesse/bin), pour que la mise à jour intégrée au jeu marche aussi sur NixOS
@@ -233,6 +284,8 @@
       dev = devPkg;
       portable = portablePkg;
       windows = windowsPkg;
+      raylib-win64 = raylibWinDll;
+      windows-zip = windowsZip;
     };
 
     apps.${system}.default = {
