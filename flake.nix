@@ -179,15 +179,35 @@
       };
 
     # archive Windows autonome : vitesse.exe + raylib.dll (aucune autre DLL requise)
-    windowsZip =
+    windowsZip = let
+      mingwBinutils = pkgs.pkgsCross.mingw-msvcrt-x86_64.stdenv.cc.bintools.bintools_bin;
+    in
       pkgs.runCommand "vitesse-windows-zip" {
-        nativeBuildInputs = [pkgs.zip];
+        nativeBuildInputs = [pkgs.zip mingwBinutils];
       } ''
         mkdir -p vitesse "$out"
         cp ${windowsPkg}/bin/vitesse.exe vitesse/vitesse.exe
         cp ${raylibWinDll}/bin/raylib.dll vitesse/raylib.dll
         chmod 755 vitesse/vitesse.exe
         chmod 644 vitesse/raylib.dll
+        # vérifie que chaque symbole importé de raylib.dll existe bien dans raylib.dll
+        x86_64-w64-mingw32-objdump -p vitesse/vitesse.exe \
+          | awk '/DLL Name: raylib\.dll/{f=1;next} /DLL Name:/||/^$/{if(f&&n>0)f=0} f && /<none>/{print $NF; n++}' \
+          | sort -u > exe_imports.txt
+        x86_64-w64-mingw32-objdump -p vitesse/raylib.dll \
+          | awk '/\[Ordinal\/Name Pointer\]/{f=1;next} f && /^[[:space:]]+\[/{print $NF}' \
+          | sort -u > dll_exports.txt
+        missing=$(comm -23 exe_imports.txt dll_exports.txt)
+        if [ -n "$missing" ]; then
+          echo "ERREUR : symboles raylib.dll manquants dans vitesse.exe :"
+          echo "$missing"
+          exit 1
+        fi
+        # vérifie qu'aucun stub d'import non résolu (e9 00 00 00 00 cc) n'existe dans .text
+        if x86_64-w64-mingw32-objdump -d vitesse/vitesse.exe | grep -q "e9 00 00 00 00"; then
+          echo "ERREUR : stub d'import non résolu (jmp +0; int3) détecté dans vitesse.exe"
+          exit 1
+        fi
         zip -r "$out/vitesse-windows-x86_64.zip" vitesse
       '';
 

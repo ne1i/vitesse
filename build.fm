@@ -54,46 +54,31 @@ build :: proc() {
 
 	#if target.OS == .Windows {
 		kernel32_names := windows.KERNEL32_PROCEDURES
-		// List all Raylib and rlgl symbols declared in src/raylib/raylib.fm.
-		raylib_names := [?]string{
-			"InitWindow", "CloseWindow", "WindowShouldClose", "IsWindowReady",
-			"ToggleBorderlessWindowed", "SetWindowIcon", "SetWindowSize",
-			"GetScreenWidth", "GetScreenHeight", "GetRenderWidth", "GetRenderHeight",
-			"SetClipboardText", "GetClipboardText",
-			"ShowCursor", "HideCursor", "IsCursorHidden", "SetMouseCursor",
-			"ClearBackground", "BeginDrawing", "EndDrawing",
-			"BeginMode3D", "EndMode3D", "BeginTextureMode", "EndTextureMode",
-			"BeginShaderMode", "EndShaderMode", "BeginScissorMode", "EndScissorMode",
-			"LoadShaderFromMemory", "GetShaderLocation", "SetShaderValue", "GetWorldToScreen",
-			"SetTargetFPS", "GetFrameTime", "GetTime", "DrawFPS", "TakeScreenshot",
-			"SetConfigFlags", "SetTraceLogLevel", "MemAlloc", "MemRealloc", "MemFree",
-			"IsFileDropped", "LoadDroppedFiles", "UnloadDroppedFiles",
-			"CompressData", "DecompressData",
-			"IsKeyPressed", "IsKeyPressedRepeat", "IsKeyDown", "GetCharPressed", "SetExitKey",
-			"IsMouseButtonPressed", "IsMouseButtonDown", "GetMousePosition", "GetMouseDelta", "GetMouseWheelMove",
-			"DrawLineEx", "DrawTriangle", "DrawRectangle", "DrawRectangleRec",
-			"DrawRectangleGradientV", "DrawRectangleGradientH", "DrawRectangleLines",
-			"DrawRectangleRounded", "DrawRectangleRoundedLinesEx",
-			"DrawCircle", "DrawCircleV", "DrawCircleGradient", "DrawCircleLinesV",
-			"CheckCollisionPointRec",
-			"LoadImageFromMemory", "LoadImageFromTexture", "LoadImageFromScreen",
-			"UnloadImage", "ExportImage", "ImageFlipVertical",
-			"LoadTextureFromImage", "LoadRenderTexture", "SetTextureFilter", "SetTextureWrap",
-			"DrawTextureRec", "Fade", "ColorBrightness", "ColorLerp", "DrawText", "MeasureText",
-			"DrawLine3D", "DrawTriangle3D", "DrawCube", "DrawCubeWires",
-			"DrawCylinder", "DrawCylinderEx", "DrawCylinderWires",
-			"UploadMesh", "DrawMesh", "LoadMaterialDefault", "LoadModelFromMesh", "UnloadModel", "DrawModel",
-			"InitAudioDevice", "CloseAudioDevice", "IsAudioDeviceReady",
-			"LoadAudioStream", "UnloadAudioStream", "PlayAudioStream", "SetAudioStreamCallback",
-			"rlPushMatrix", "rlPopMatrix", "rlTranslatef", "rlRotatef",
-			"rlGetCullDistanceNear", "rlGetCullDistanceFar",
-			"rlEnableBackfaceCulling", "rlDisableBackfaceCulling",
-			"rlGetShaderIdDefault", "rlGetShaderLocsDefault",
-			"rlDrawRenderBatchActive", "rlReadScreenPixels",
+		// Route every non-kernel32 foreign symbol in the workspace to raylib.dll
+		// so adding a binding in src/raylib/ never leaves an unresolved int3 stub.
+		foreign_total := compiler.foreign_count(workspace)
+		raylib_cap := foreign_total if foreign_total > 0 else 1
+		raylib_buf := compiler.bytes_new(raylib_cap * size_of(string))
+		raylib_names := ([^]string)(raw_data(raylib_buf))[:raylib_cap]
+		raylib_count := 0
+		for i in 0 ..< foreign_total {
+			name := compiler.foreign_name(workspace, i)
+			if len(name) == 0 do continue
+			is_k32 := false
+			for k in kernel32_names {
+				if k == name {
+					is_k32 = true
+					break
+				}
+			}
+			if !is_k32 {
+				raylib_names[raylib_count] = name
+				raylib_count += 1
+			}
 		}
 		imports := [2]pe.Import_Library{
 			{library_name = "kernel32.dll", procedures = kernel32_names[:]},
-			{library_name = "raylib.dll",   procedures = raylib_names[:]},
+			{library_name = "raylib.dll",   procedures = raylib_names[:raylib_count]},
 		}
 		subsystem := pe.SUBSYSTEM_WINDOWS_GUI if BUILD_TARGET == "game" else pe.SUBSYSTEM_WINDOWS_CUI
 		assert(pe.write_windows(workspace, entry_name, subsystem, imports[:], nil, output_name))
