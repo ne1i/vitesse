@@ -180,6 +180,13 @@ int main(int argc, char **argv) {
     // plein écran (fenêtre sans bord à la taille de l'écran) dès le lancement ; F11 bascule ; pas en mode capture
     if (!quit && !shotDir && !getenv("VITESSE_WINDOWED")) ToggleBorderlessWindowed();
     float mouseIdle = 0;
+    // VITESSE_VIDEO=fichier.mp4 (avec VITESSE_SHOT) : chaque frame envoyée brute à ffmpeg
+    FILE *vidPipe = NULL;
+#ifndef _WIN32
+    if (shotDir && getenv("VITESSE_VIDEO") && IsFileExtension(getenv("VITESSE_VIDEO"), ".mp4"))
+        vidPipe = popen(TextFormat("ffmpeg -loglevel error -y -f rawvideo -pix_fmt rgba -s %dx%d -r 60 -i - -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p '%s'",
+                                   GetRenderWidth(), GetRenderHeight(), getenv("VITESSE_VIDEO")), "w");
+#endif
     while (!WindowShouldClose() && !quit) {
         float dt = GetFrameTime();
         if (dt > 0.05f) dt = 0.05f;
@@ -206,7 +213,7 @@ int main(int argc, char **argv) {
                 if (airF % 9 == 0 && nshot < 24) TakeScreenshot(TextFormat("air%03d.png", nshot++));
             } else airF = 0;
             if (frame % 150 == 0) TakeScreenshot(TextFormat("shot%03d.png", frame / 150)); // enregistré dans le dossier courant
-            static int video = -1; if (video < 0) video = getenv("VITESSE_VIDEO") != NULL;
+            static int video = -1; if (video < 0) video = getenv("VITESSE_VIDEO") != NULL && !vidPipe;
             if (video) TakeScreenshot(TextFormat("v%05d.png", frame));   // une image par frame (60 i/s de jeu) pour une vidéo
             if (frame > shotFrames) quit = true;
         }
@@ -401,8 +408,17 @@ int main(int argc, char **argv) {
             DrawStatus();
         }
         DrawFPS(W - 90, 10);
+        if (vidPipe) {
+            rlDrawRenderBatchActive();
+            unsigned char *buf = rlReadScreenPixels(GetRenderWidth(), GetRenderHeight());
+            fwrite(buf, 1, (size_t)GetRenderWidth() * GetRenderHeight() * 4, vidPipe);
+            RL_FREE(buf);
+        }
         EndDrawing();
     }
+#ifndef _WIN32
+    if (vidPipe) pclose(vidPipe);
+#endif
 
     FinalizeReplay(); // la course en cours est gardée dans les récents
     if (vF) MemFree(vF);
