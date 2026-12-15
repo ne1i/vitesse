@@ -25,9 +25,11 @@ track_1 :: proc() {
 	c4 := builder_s(); builder_segment(200, -50, 18, 20)
 	builder_pad(c4 + 80, -6); builder_pad(c4 + 150, -6)
 	sl := builder_s(); builder_segment(260, 0, 20, 20)
-	for i in 0 ..< 6 {
+
+	for i in 0..<6 {
 		builder_rock(sl + 40 + f32(i) * 32, f32(3.5) if (i % 2) != 0 else f32(-3.5), 1.1)
 	}
+
 	builder_pad(sl + 235, 0)
 	builder_segment(40, 0, 18, 20)
 	track_state.finish_s = builder_s(); builder_segment(60, 0, 12, 22); builder_segment(300, 0, 3, 24)
@@ -54,10 +56,12 @@ track_2 :: proc() {
 	builder_segment(100, 0, 26, 16)
 	k2 := builder_s(); builder_segment(30, 0, 10, 16); builder_lip(30); builder_segment(100, 0, 26, 18); builder_pad(k2 + 15, -3)
 	f := builder_s(); builder_segment(200, 30, 20, 18)
-	for i in 0 ..< 8 {
+
+	for i in 0..<8 {
 		val := frange(1, 6)
 		builder_tree_obstacle(f + 20 + f32(i) * 22, val if (i % 2) != 0 else -val)
 	}
+
 	r2 := builder_s(); builder_segment(20, 0, 18, 18); builder_rollers(250, 18, 8, 60, 0); builder_pad(r2 + 150, 0)
 	c2 := builder_s(); builder_segment(150, -40, 22, 18); builder_pad(c2 + 70, -6)
 	e := builder_s(); builder_segment(150, 0, 20, 18); builder_pad(e + 40, 0); builder_pad(e + 100, 0)
@@ -81,16 +85,20 @@ track_3 :: proc() {
 	r := builder_s(); builder_segment(20, 0, 22, 18); builder_rollers(300, 22, 10, 65, -30); builder_pad(r + 160, 0)
 	k2 := builder_s(); builder_segment(25, 0, 12, 18); builder_lip(34); builder_segment(120, 0, 28, 20); builder_pad(k2 + 12, 0)
 	e := builder_s(); builder_segment(200, 120, 22, 20)
-	for i in 0 ..< 4 {
+
+	for i in 0..<4 {
 		builder_pad(e + 30 + f32(i) * 42, 6)
 	}
+
 	builder_rock(e + 100, -3, 1.2)
 	builder_segment(80, 0, 30, 18)
 	k3 := builder_s(); builder_segment(25, 0, 14, 18); builder_lip(35); builder_segment(140, 0, 24, 20); builder_pad(k3 + 12, 0)
 	f := builder_s(); builder_segment(220, 0, 26, 16)
-	for i in 0 ..< 7 {
+
+	for i in 0..<7 {
 		builder_tree_obstacle(f + 25 + f32(i) * 28, f32(3.0) if (i % 2) != 0 else f32(-3.0))
 	}
+
 	g := builder_s(); builder_segment(120, -45, 24, 18); builder_pad(g + 60, -5)
 	builder_segment(40, 0, 22, 18)
 	track_state.finish_s = builder_s(); builder_segment(60, 0, 12, 20); builder_segment(300, 0, 3, 24)
@@ -158,10 +166,12 @@ track_6 :: proc() {
 	builder_segment(150, 70, 20, 16); builder_rock(builder_s() - 70, -3, 1.0)
 	builder_respawn(55)
 	builder_segment(60, 0, 20, 14)
-	for _ in 0 ..< 4 {
+
+	for _ in 0..<4 {
 		builder_gap(14, 28, 20)
 		builder_segment(36, 0, 20, 14)
 	}
+
 	builder_respawn(55)
 	c := builder_s(); builder_segment(80, 0, 18, 18); builder_pad(c + 25, 0); builder_pad(c + 55, 0)
 	builder_segment(30, 0, -10, 18); builder_lip(-10); builder_gap(28, -4, 18)
@@ -191,9 +201,11 @@ track_7 :: proc() {
 	g2 := builder_s(); builder_segment(60, 0, 16, 17); builder_pad(g2 + 30, 0)
 	builder_segment(28, 0, -9, 17); builder_lip(-9); builder_gap(24, -2, 18); builder_segment(130, 0, 24, 18)
 	sl := builder_s(); builder_segment(220, 0, 23, 17)
-	for i in 0 ..< 6 {
+
+	for i in 0..<6 {
 		builder_tree_obstacle(sl + 28 + f32(i) * 30, f32(3.8) if (i % 2) != 0 else f32(-3.8))
 	}
+
 	builder_pad(sl + 195, 0)
 	builder_respawn(54)
 	g3 := builder_s(); builder_segment(70, 0, 20, 18); builder_pad(g3 + 35, 0)
@@ -214,10 +226,12 @@ track_8 :: proc() {
 	c2 := builder_s(); builder_segment(180, -65, 19, 16); builder_pad(c2 + 60, -4); builder_pad(c2 + 125, -4); builder_rock(c2 + 95, 4, 1.0)
 	builder_respawn(50)
 	builder_segment(50, 0, 18, 14)
-	for _ in 0 ..< 3 {
+
+	for _ in 0..<3 {
 		builder_gap(16, 24, 18)
 		builder_segment(44, 0, 18, 14)
 	}
+
 	builder_respawn(50)
 	r1 := builder_s(); builder_segment(40, 0, 16, 16); builder_pad(r1 + 20, 0)
 	builder_rollers(240, 18, 7, 60, -25)
@@ -241,10 +255,12 @@ track_9 :: proc() {
 	c := builder_s(); builder_segment(160, 80, 23, 16); builder_pad(c + 55, 4); builder_pad(c + 115, 4); builder_rock(c + 85, -3, 1.1)
 	builder_respawn(58)
 	builder_segment(60, 0, 22, 13)
-	for _ in 0 ..< 5 {
+
+	for _ in 0..<5 {
 		builder_gap(15, 28, 22)
 		builder_segment(34, 0, 22, 13)
 	}
+
 	builder_respawn(58)
 	d := builder_s(); builder_segment(90, 0, 22, 16); builder_pad(d + 30, 0); builder_pad(d + 65, 0)
 	builder_segment(30, 0, -10, 16); builder_lip(-10); builder_gap(30, -4, 22)
@@ -283,17 +299,17 @@ Track_Info :: struct {
 	builder:   proc(),
 }
 
-MENU_TRACKS :: [MENU_TRACK_COUNT]Track_Info{
-	{"Initiation",   "1 - INITIATION", "Piste1",       track_1},
-	{"Couloir",      "2 - COULOIR",    "Piste2",       track_2},
-	{"Vertige",      "3 - VERTIGE",    "Piste3",       track_3},
-	{"Canyon",       "4 - CANYON",     "Piste4",       track_4},
-	{"Archipel",     "5 - ARCHIPEL",   "Piste5",       track_5},
-	{"Néon",         "6 - NEON",       "Piste6",       track_6},
-	{"Caldeira",     "7 - CALDEIRA",   "Piste7",       track_7},
-	{"Aurore",       "8 - AURORE",     "Piste8",       track_8},
-	{"Abysse",       "9 - ABYSSE",     "Piste9",       track_9},
-	{"Entraînement", "ENTRAINEMENT",   "Entrainement", track_training},
+MENU_TRACKS :: [MENU_TRACK_COUNT]Track_Info {
+	{"Initiation", "1 - INITIATION", "Piste1", track_1},
+	{"Couloir", "2 - COULOIR", "Piste2", track_2},
+	{"Vertige", "3 - VERTIGE", "Piste3", track_3},
+	{"Canyon", "4 - CANYON", "Piste4", track_4},
+	{"Archipel", "5 - ARCHIPEL", "Piste5", track_5},
+	{"Néon", "6 - NEON", "Piste6", track_6},
+	{"Caldeira", "7 - CALDEIRA", "Piste7", track_7},
+	{"Aurore", "8 - AURORE", "Piste8", track_8},
+	{"Abysse", "9 - ABYSSE", "Piste9", track_9},
+	{"Entraînement", "ENTRAINEMENT", "Entrainement", track_training},
 }
 
 build_official_track :: proc(index: int) {

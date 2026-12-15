@@ -9,14 +9,14 @@
 rl :: #import "../raylib"
 
 World_Model :: enum i32 {
-	Pine            = 0,
-	Rock            = 1,
-	Cactus          = 2,
-	Mesa            = 3,
-	Islet           = 4,
-	Crystal         = 5,
-	Snowman_Body    = 6,
-	Snowman_Arm     = 7,
+	Pine         = 0,
+	Rock         = 1,
+	Cactus       = 2,
+	Mesa         = 3,
+	Islet        = 4,
+	Crystal      = 5,
+	Snowman_Body = 6,
+	Snowman_Arm  = 7,
 	Windmill_Tower  = 8,
 	Windmill_Blades = 9,
 	Lantern         = 10,
@@ -25,13 +25,13 @@ World_Model :: enum i32 {
 	Eq_Block        = 13,
 	Pennant         = 14,
 	Boost_Chevron   = 15,
-	Chalet          = 16,
-	Lift_Pylon      = 17,
-	Lift_Cabin      = 18,
-	Boost_Ring      = 19,
-	Signpost        = 20,
-	Festival_Arch   = 21,
-	Rock_Arch       = 22,
+	Chalet        = 16,
+	Lift_Pylon    = 17,
+	Lift_Cabin    = 18,
+	Boost_Ring    = 19,
+	Signpost      = 20,
+	Festival_Arch = 21,
+	Rock_Arch     = 22,
 }
 
 world_meshes: [World_Model]rl.Mesh
@@ -46,22 +46,22 @@ scoped_matrix :: proc() #expand {
 
 // Converts an OKLCH perceptual color (hue in math.Turns) into a Raylib RGBA Color.
 oklch_color :: proc "contextless" (l, c: f32, hue: math.Turns, a: f32 = 1.0) -> rl.Color {
-	s := color.to_srgb8(color.Oklch{lightness = l, chroma = c, hue = hue, alpha = a})
-	return rl.Color{s.r, s.g, s.b, s.a}
+	s := color.to_srgb8(color.Oklch {lightness = l, chroma = c, hue = hue, alpha = a})
+	return rl.Color {s.r, s.g, s.b, s.a}
 }
 
 // Perceptual OKLab mix between two Raylib colors.
 mix_color_oklab :: proc "contextless" (a, b: rl.Color, t: f32) -> rl.Color {
-	ca := color.to_oklab(color.Srgb8{a.r, a.g, a.b, a.a})
-	cb := color.to_oklab(color.Srgb8{b.r, b.g, b.b, b.a})
-	m := color.Oklab{
+	ca := color.to_oklab(color.Srgb8 {a.r, a.g, a.b, a.a})
+	cb := color.to_oklab(color.Srgb8 {b.r, b.g, b.b, b.a})
+	m := color.Oklab {
 		lightness   = math.lerp(ca.lightness, cb.lightness, t),
 		green_red   = math.lerp(ca.green_red, cb.green_red, t),
 		blue_yellow = math.lerp(ca.blue_yellow, cb.blue_yellow, t),
 		alpha       = math.lerp(ca.alpha, cb.alpha, t),
 	}
 	s := color.to_srgb8(m)
-	return rl.Color{s.r, s.g, s.b, s.a}
+	return rl.Color {s.r, s.g, s.b, s.a}
 }
 
 // ---------------------------------------------------------------- Stop-Motion Clock
@@ -80,8 +80,8 @@ sm_frame :: proc "contextless" (t: f32) -> u32 {
 sm_jitter :: proc "contextless" (frame: u32, salt: u32) -> f32 {
 	if !stop_motion_enabled do return 0.0
 	x := frame * 747796405 + salt * 2891336453 + 277803737
-	x = ((x >> ((x >> 28) + 4)) ~ x) * 277803737
-	x = (x >> 22) ~ x
+	x  = ((x >> ((x >> 28) + 4)) ~ x) * 277803737
+	x  = (x >> 22) ~ x
 	return f32(x & 0xFFFF) / 32767.5 - 1.0
 }
 
@@ -94,11 +94,11 @@ sm_quant :: proc "contextless" (v, steps: f32) -> f32 {
 
 mb_upload :: proc(mb: ^Mesh_Builder) -> rl.Mesh {
 	mesh: rl.Mesh
-	mesh.vertexCount = i32(mb.count)
+	mesh.vertexCount   = i32(mb.count)
 	mesh.triangleCount = i32(mb.count / 3)
-	mesh.vertices = mb.vertices
-	mesh.normals = mb.normals
-	mesh.colors = mb.colors
+	mesh.vertices      = mb.vertices
+	mesh.normals       = mb.normals
+	mesh.colors        = mb.colors
 	rl.UploadMesh(&mesh, false)
 	mb^ = {}
 	return mesh
@@ -119,13 +119,15 @@ mb_loft :: proc(mb: ^Mesh_Builder, rings: []Loft_Ring, sides: int, jitter: f32, 
 	turn_step := math.FULL_TURN / math.Turns(sides)
 	ring_pt :: proc "contextless" (r: Loft_Ring, i: int, sides: int, turn_step: math.Turns, jitter: f32, seed: u32, ring_idx: u32) -> rl.Vector3 {
 		s, c := math.sine_cosine(math.Turns(i % sides) * turn_step)
-		j := 1.0 + jitter * sm_jitter(seed + ring_idx * 17 + u32(i % sides), 31)
+		j    := 1.0 + jitter * sm_jitter(seed + ring_idx * 17 + u32(i % sides), 31)
 		return v3(r.ox + f32(c) * r.rx * j, r.y, r.oz + f32(s) * r.rz * j)
 	}
-	for k in 0 ..< len(rings) - 1 {
+
+	for k in 0..<len(rings) - 1 {
 		r0, r1 := rings[k], rings[k + 1]
-		col := mix_color_oklab(r0.col, r1.col, 0.5)
-		for i in 0 ..< sides {
+		col    := mix_color_oklab(r0.col, r1.col, 0.5)
+
+		for i in 0..<sides {
 			p00 := ring_pt(r0, i, sides, turn_step, jitter, seed, u32(k))
 			p01 := ring_pt(r0, i + 1, sides, turn_step, jitter, seed, u32(k))
 			p10 := ring_pt(r1, i, sides, turn_step, jitter, seed, u32(k + 1))
@@ -133,10 +135,12 @@ mb_loft :: proc(mb: ^Mesh_Builder, rings: []Loft_Ring, sides: int, jitter: f32, 
 			mesh_builder_quad(mb, p00, p01, p11, p10, col, -1.0)
 		}
 	}
+
 	if cap_bot {
-		r := rings[0]
+		r   := rings[0]
 		ctr := v3(r.ox, r.y, r.oz)
-		for i in 0 ..< sides {
+
+		for i in 0..<sides {
 			p0 := ring_pt(r, i, sides, turn_step, jitter, seed, 0)
 			p1 := ring_pt(r, i + 1, sides, turn_step, jitter, seed, 0)
 			mesh_builder_triangle(mb, ctr, p1, p0, r.col, 0.58)
@@ -144,9 +148,10 @@ mb_loft :: proc(mb: ^Mesh_Builder, rings: []Loft_Ring, sides: int, jitter: f32, 
 	}
 	if cap_top {
 		last := len(rings) - 1
-		r := rings[last]
-		ctr := v3(r.ox, r.y, r.oz)
-		for i in 0 ..< sides {
+		r    := rings[last]
+		ctr  := v3(r.ox, r.y, r.oz)
+
+		for i in 0..<sides {
 			p0 := ring_pt(r, i, sides, turn_step, jitter, seed, u32(last))
 			p1 := ring_pt(r, i + 1, sides, turn_step, jitter, seed, u32(last))
 			mesh_builder_triangle(mb, ctr, p0, p1, r.col, 0.96)
@@ -165,14 +170,15 @@ mb_prism :: proc(
 	seed: u32 = 1,
 ) {
 	y0, y1 := center.y, center.y + height
-	step := math.FULL_TURN / math.Turns(sides)
-	for i in 0 ..< sides {
+	step   := math.FULL_TURN / math.Turns(sides)
+
+	for i in 0..<sides {
 		s0, c0 := math.sine_cosine(yaw_turns + math.Turns(i) * step)
 		s1, c1 := math.sine_cosine(yaw_turns + math.Turns((i + 1) % sides) * step)
-		j0 := 1.0 + jitter * sm_jitter(seed + u32(i), 11)
-		j1 := 1.0 + jitter * sm_jitter(seed + u32((i + 1) % sides), 11)
-		k0 := 1.0 + jitter * sm_jitter(seed + u32(i), 23)
-		k1 := 1.0 + jitter * sm_jitter(seed + u32((i + 1) % sides), 23)
+		j0     := 1.0 + jitter * sm_jitter(seed + u32(i), 11)
+		j1     := 1.0 + jitter * sm_jitter(seed + u32((i + 1) % sides), 11)
+		k0     := 1.0 + jitter * sm_jitter(seed + u32(i), 23)
+		k1     := 1.0 + jitter * sm_jitter(seed + u32((i + 1) % sides), 23)
 
 		b0 := v3(center.x + f32(c0) * r_bot * j0, y0, center.z + f32(s0) * r_bot * j0)
 		b1 := v3(center.x + f32(c1) * r_bot * j1, y0, center.z + f32(s1) * r_bot * j1)
@@ -180,8 +186,8 @@ mb_prism :: proc(
 		t1 := v3(center.x + f32(c1) * r_top * k1, y1, center.z + f32(s1) * r_top * k1)
 
 		if r_top > 0.001 && r_bot > 0.001 do mesh_builder_quad(mb, b0, b1, t1, t0, col, -1.0)
-		else if r_bot > 0.001             do mesh_builder_triangle(mb, b0, b1, v3(center.x, y1, center.z), col, -1.0)
-		else if r_top > 0.001             do mesh_builder_triangle(mb, v3(center.x, y0, center.z), t1, t0, col, -1.0)
+		else if r_bot > 0.001 do mesh_builder_triangle(mb, b0, b1, v3(center.x, y1, center.z), col, -1.0)
+		else if r_top > 0.001 do mesh_builder_triangle(mb, v3(center.x, y0, center.z), t1, t0, col, -1.0)
 
 		if r_top > 0.001 do mesh_builder_triangle(mb, v3(center.x, y1, center.z), t0, t1, col, 0.96)
 		if r_bot > 0.001 do mesh_builder_triangle(mb, v3(center.x, y0, center.z), b1, b0, col, 0.56)
@@ -202,12 +208,12 @@ mb_box :: proc(mb: ^Mesh_Builder, center: rl.Vector3, sx, sy, sz: f32, col: rl.C
 }
 
 mb_clay_ball :: proc(mb: ^Mesh_Builder, center: rl.Vector3, r: f32, col: rl.Color, seed: u32) {
-	rings := [5]Loft_Ring{
-		{y = center.y - r,          rx = 0.01,     rz = 0.01,     ox = center.x, oz = center.z, col = col},
-		{y = center.y - r * 0.62,   rx = r * 0.78, rz = r * 0.78, ox = center.x, oz = center.z, col = col},
-		{y = center.y,              rx = r,        rz = r,        ox = center.x, oz = center.z, col = col},
-		{y = center.y + r * 0.62,   rx = r * 0.78, rz = r * 0.78, ox = center.x, oz = center.z, col = col},
-		{y = center.y + r,          rx = 0.01,     rz = 0.01,     ox = center.x, oz = center.z, col = col},
+	rings := [5]Loft_Ring {
+		{y = center.y - r, rx = 0.01, rz = 0.01, ox = center.x, oz = center.z, col = col},
+		{y = center.y - r * 0.62, rx = r * 0.78, rz = r * 0.78, ox = center.x, oz = center.z, col = col},
+		{y = center.y, rx = r, rz = r, ox = center.x, oz = center.z, col = col},
+		{y = center.y + r * 0.62, rx = r * 0.78, rz = r * 0.78, ox = center.x, oz = center.z, col = col},
+		{y = center.y + r, rx = 0.01, rz = 0.01, ox = center.x, oz = center.z, col = col},
 	}
 	mb_loft(mb, rings[:], 8, 0.06, seed, false, false)
 }
@@ -216,87 +222,87 @@ mb_clay_ball :: proc(mb: ^Mesh_Builder, center: rl.Vector3, r: f32, col: rl.Colo
 
 build_pine_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	mb_prism(&mb, v3(0, 0, 0), 0.42, 0.26, 1.5, 6, math.Turns(0.02), rl.Color{104, 68, 44, 255}, 0.08, 10)
-	mb_prism(&mb, v3(0.05, 1.1, -0.04), 2.55, 0.60, 2.7, 7, math.Turns(0.0), rl.Color{215, 232, 220, 255}, 0.10, 20)
-	mb_prism(&mb, v3(-0.04, 3.0, 0.05), 1.95, 0.42, 2.4, 7, math.Turns(0.07), rl.Color{235, 246, 238, 255}, 0.10, 30)
-	mb_prism(&mb, v3(0.02, 4.7, 0.0), 1.30, 0.0, 2.2, 6, math.Turns(0.14), rl.Color{248, 252, 250, 255}, 0.08, 40)
+	mb_prism(&mb, v3(0, 0, 0), 0.42, 0.26, 1.5, 6, math.Turns(0.02), rl.Color {104, 68, 44, 255}, 0.08, 10)
+	mb_prism(&mb, v3(0.05, 1.1, -0.04), 2.55, 0.60, 2.7, 7, math.Turns(0.0), rl.Color {215, 232, 220, 255}, 0.10, 20)
+	mb_prism(&mb, v3(-0.04, 3.0, 0.05), 1.95, 0.42, 2.4, 7, math.Turns(0.07), rl.Color {235, 246, 238, 255}, 0.10, 30)
+	mb_prism(&mb, v3(0.02, 4.7, 0.0), 1.30, 0.0, 2.2, 6, math.Turns(0.14), rl.Color {248, 252, 250, 255}, 0.08, 40)
 	mb_prism(&mb, v3(0.02, 5.75, 0.0), 0.68, 0.0, 1.2, 6, math.Turns(0.14), rl.WHITE, 0.04, 45)
 	return mb_upload(&mb)
 }
 
 build_rock_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	mb_prism(&mb, v3(0, -0.15, 0), 1.12, 0.78, 0.85, 7, math.Turns(0.03), rl.Color{226, 226, 232, 255}, 0.16, 51)
-	mb_prism(&mb, v3(0.06, 0.68, -0.04), 0.76, 0.15, 0.62, 6, math.Turns(0.11), rl.Color{246, 246, 252, 255}, 0.18, 63)
-	mb_prism(&mb, v3(-0.42, -0.1, 0.28), 0.58, 0.12, 0.78, 5, math.Turns(0.18), rl.Color{202, 202, 210, 255}, 0.14, 77)
-	mb_prism(&mb, v3(0.45, -0.1, -0.25), 0.52, 0.18, 0.66, 5, math.Turns(0.06), rl.Color{212, 212, 220, 255}, 0.14, 89)
+	mb_prism(&mb, v3(0, -0.15, 0), 1.12, 0.78, 0.85, 7, math.Turns(0.03), rl.Color {226, 226, 232, 255}, 0.16, 51)
+	mb_prism(&mb, v3(0.06, 0.68, -0.04), 0.76, 0.15, 0.62, 6, math.Turns(0.11), rl.Color {246, 246, 252, 255}, 0.18, 63)
+	mb_prism(&mb, v3(-0.42, -0.1, 0.28), 0.58, 0.12, 0.78, 5, math.Turns(0.18), rl.Color {202, 202, 210, 255}, 0.14, 77)
+	mb_prism(&mb, v3(0.45, -0.1, -0.25), 0.52, 0.18, 0.66, 5, math.Turns(0.06), rl.Color {212, 212, 220, 255}, 0.14, 89)
 	return mb_upload(&mb)
 }
 
 build_cactus_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	base, arm := rl.Color{218, 242, 214, 255}, rl.Color{194, 226, 190, 255}
+	base, arm := rl.Color {218, 242, 214, 255}, rl.Color {194, 226, 190, 255}
 	mb_prism(&mb, v3(0, 0, 0), 0.42, 0.36, 3.6, 8, math.Turns(0.0), base, 0.07, 101)
 	mb_prism(&mb, v3(0, 3.6, 0), 0.36, 0.0, 0.35, 8, math.Turns(0.0), base, 0.04, 102)
 	mb_box(&mb, v3(0.55, 1.65, 0), 0.85, 0.38, 0.38, arm)
 	mb_prism(&mb, v3(0.95, 1.85, 0), 0.24, 0.22, 1.35, 7, math.Turns(0.05), arm, 0.05, 103)
-	mb_prism(&mb, v3(0.95, 3.20, 0), 0.22, 0.0, 0.24, 7, math.Turns(0.05), rl.Color{255, 145, 165, 255}, 0.03, 104)
+	mb_prism(&mb, v3(0.95, 3.20, 0), 0.22, 0.0, 0.24, 7, math.Turns(0.05), rl.Color {255, 145, 165, 255}, 0.03, 104)
 	mb_box(&mb, v3(-0.50, 2.25, 0.12), 0.78, 0.34, 0.34, arm)
 	mb_prism(&mb, v3(-0.86, 2.42, 0.12), 0.21, 0.19, 1.05, 7, math.Turns(0.09), arm, 0.05, 105)
-	mb_prism(&mb, v3(-0.86, 3.47, 0.12), 0.19, 0.0, 0.22, 7, math.Turns(0.09), rl.Color{255, 215, 90, 255}, 0.03, 106)
+	mb_prism(&mb, v3(-0.86, 3.47, 0.12), 0.19, 0.0, 0.22, 7, math.Turns(0.09), rl.Color {255, 215, 90, 255}, 0.03, 106)
 	return mb_upload(&mb)
 }
 
 build_mesa_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	mb_prism(&mb, v3(0, 0, 0), 11.5, 9.2, 13.0, 8, math.Turns(0.02), rl.Color{216, 206, 198, 255}, 0.12, 121)
-	mb_prism(&mb, v3(0.4, 13.0, -0.3), 8.6, 7.6, 11.0, 8, math.Turns(0.06), rl.Color{240, 232, 224, 255}, 0.10, 131)
-	mb_prism(&mb, v3(0.4, 24.0, -0.3), 7.4, 6.8, 2.8, 7, math.Turns(0.09), rl.Color{255, 248, 238, 255}, 0.06, 141)
+	mb_prism(&mb, v3(0, 0, 0), 11.5, 9.2, 13.0, 8, math.Turns(0.02), rl.Color {216, 206, 198, 255}, 0.12, 121)
+	mb_prism(&mb, v3(0.4, 13.0, -0.3), 8.6, 7.6, 11.0, 8, math.Turns(0.06), rl.Color {240, 232, 224, 255}, 0.10, 131)
+	mb_prism(&mb, v3(0.4, 24.0, -0.3), 7.4, 6.8, 2.8, 7, math.Turns(0.09), rl.Color {255, 248, 238, 255}, 0.06, 141)
 	return mb_upload(&mb)
 }
 
 build_islet_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	mb_prism(&mb, v3(0, -6.2, 0), 0.0, 3.9, 6.2, 7, math.Turns(0.05), rl.Color{132, 98, 78, 255}, 0.14, 151)
-	mb_prism(&mb, v3(0, 0.0, 0), 4.1, 3.9, 0.9, 7, math.Turns(0.05), rl.Color{235, 248, 230, 255}, 0.06, 159)
-	mb_prism(&mb, v3(1.1, 0.9, 0.4), 0.18, 0.12, 0.7, 5, math.Turns(0.0), rl.Color{96, 62, 42, 255}, 0.04, 162)
-	mb_prism(&mb, v3(1.1, 1.4, 0.4), 1.25, 0.0, 2.5, 6, math.Turns(0.03), rl.Color{46, 128, 76, 255}, 0.08, 165)
+	mb_prism(&mb, v3(0, -6.2, 0), 0.0, 3.9, 6.2, 7, math.Turns(0.05), rl.Color {132, 98, 78, 255}, 0.14, 151)
+	mb_prism(&mb, v3(0, 0.0, 0), 4.1, 3.9, 0.9, 7, math.Turns(0.05), rl.Color {235, 248, 230, 255}, 0.06, 159)
+	mb_prism(&mb, v3(1.1, 0.9, 0.4), 0.18, 0.12, 0.7, 5, math.Turns(0.0), rl.Color {96, 62, 42, 255}, 0.04, 162)
+	mb_prism(&mb, v3(1.1, 1.4, 0.4), 1.25, 0.0, 2.5, 6, math.Turns(0.03), rl.Color {46, 128, 76, 255}, 0.08, 165)
 	return mb_upload(&mb)
 }
 
 build_crystal_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	mb_prism(&mb, v3(0, -1.9, 0), 0.0, 0.95, 1.9, 5, math.Turns(0.02), rl.Color{185, 200, 220, 255}, 0.06, 171)
-	mb_prism(&mb, v3(0, 0.0, 0), 0.95, 0.0, 3.1, 5, math.Turns(0.02), rl.Color{252, 255, 255, 255}, 0.06, 172)
-	mb_prism(&mb, v3(0.75, -0.7, 0.35), 0.0, 0.48, 1.2, 5, math.Turns(0.11), rl.Color{195, 215, 235, 255}, 0.05, 173)
-	mb_prism(&mb, v3(0.75, 0.5, 0.35), 0.48, 0.0, 1.8, 5, math.Turns(0.11), rl.Color{245, 250, 255, 255}, 0.05, 174)
-	mb_prism(&mb, v3(-0.68, -0.9, -0.30), 0.0, 0.42, 1.1, 5, math.Turns(0.21), rl.Color{180, 200, 225, 255}, 0.05, 175)
-	mb_prism(&mb, v3(-0.68, 0.2, -0.30), 0.42, 0.0, 1.5, 5, math.Turns(0.21), rl.Color{238, 246, 255, 255}, 0.05, 176)
+	mb_prism(&mb, v3(0, -1.9, 0), 0.0, 0.95, 1.9, 5, math.Turns(0.02), rl.Color {185, 200, 220, 255}, 0.06, 171)
+	mb_prism(&mb, v3(0, 0.0, 0), 0.95, 0.0, 3.1, 5, math.Turns(0.02), rl.Color {252, 255, 255, 255}, 0.06, 172)
+	mb_prism(&mb, v3(0.75, -0.7, 0.35), 0.0, 0.48, 1.2, 5, math.Turns(0.11), rl.Color {195, 215, 235, 255}, 0.05, 173)
+	mb_prism(&mb, v3(0.75, 0.5, 0.35), 0.48, 0.0, 1.8, 5, math.Turns(0.11), rl.Color {245, 250, 255, 255}, 0.05, 174)
+	mb_prism(&mb, v3(-0.68, -0.9, -0.30), 0.0, 0.42, 1.1, 5, math.Turns(0.21), rl.Color {180, 200, 225, 255}, 0.05, 175)
+	mb_prism(&mb, v3(-0.68, 0.2, -0.30), 0.42, 0.0, 1.5, 5, math.Turns(0.21), rl.Color {238, 246, 255, 255}, 0.05, 176)
 	return mb_upload(&mb)
 }
 
 build_snowman_body_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	snow, coal := rl.Color{244, 248, 255, 255}, rl.Color{32, 36, 44, 255}
-	scarf, hat := rl.Color{228, 48, 42, 255}, rl.Color{38, 86, 188, 255}
+	snow, coal := rl.Color {244, 248, 255, 255}, rl.Color {32, 36, 44, 255}
+	scarf, hat := rl.Color {228, 48, 42, 255}, rl.Color {38, 86, 188, 255}
 	mb_clay_ball(&mb, v3(0, 0.85, 0), 0.92, snow, 201)
 	mb_clay_ball(&mb, v3(0, 2.05, 0), 0.68, snow, 209)
 	mb_clay_ball(&mb, v3(0, 2.98, 0), 0.46, snow, 217)
 	mb_prism(&mb, v3(0, 2.52, 0), 0.54, 0.52, 0.22, 8, math.Turns(0.02), scarf, 0.04, 225)
 	mb_box(&mb, v3(0.32, 1.95, 0.38), 0.22, 0.68, 0.12, scarf)
-	mb_box(&mb, v3(0.0, 2.94, 0.56), 0.14, 0.14, 0.46, rl.Color{255, 128, 24, 255})
+	mb_box(&mb, v3(0.0, 2.94, 0.56), 0.14, 0.14, 0.46, rl.Color {255, 128, 24, 255})
 	mb_box(&mb, v3(-0.16, 3.08, 0.42), 0.10, 0.10, 0.10, coal)
 	mb_box(&mb, v3(0.16, 3.08, 0.42), 0.10, 0.10, 0.10, coal)
 	mb_box(&mb, v3(0.0, 2.18, 0.64), 0.12, 0.12, 0.10, coal)
 	mb_box(&mb, v3(0.0, 1.86, 0.65), 0.12, 0.12, 0.10, coal)
 	mb_prism(&mb, v3(0, 3.28, 0), 0.50, 0.34, 0.38, 7, math.Turns(0.03), hat, 0.04, 233)
-	mb_clay_ball(&mb, v3(0, 3.74, 0), 0.16, rl.Color{255, 224, 72, 255}, 241)
+	mb_clay_ball(&mb, v3(0, 3.74, 0), 0.16, rl.Color {255, 224, 72, 255}, 241)
 	return mb_upload(&mb)
 }
 
 build_snowman_arm_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	wood := rl.Color{116, 74, 46, 255}
+	wood := rl.Color {116, 74, 46, 255}
 	mb_box(&mb, v3(0.55, -0.05, 0), 1.15, 0.10, 0.10, wood)
 	mb_box(&mb, v3(1.05, 0.05, 0.12), 0.28, 0.08, 0.08, wood)
 	mb_box(&mb, v3(1.05, 0.05, -0.12), 0.28, 0.08, 0.08, wood)
@@ -305,15 +311,15 @@ build_snowman_arm_mesh :: proc() -> rl.Mesh {
 
 build_windmill_tower_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	mb_prism(&mb, v3(0, 0, 0), 1.35, 0.62, 5.2, 4, math.Turns(0.125), rl.Color{156, 102, 62, 255}, 0.04, 251)
-	mb_prism(&mb, v3(0, 5.2, 0), 0.78, 0.0, 0.85, 4, math.Turns(0.125), rl.Color{188, 74, 44, 255}, 0.03, 255)
-	mb_box(&mb, v3(0, 4.45, 0.55), 0.42, 0.42, 0.62, rl.Color{88, 56, 38, 255})
+	mb_prism(&mb, v3(0, 0, 0), 1.35, 0.62, 5.2, 4, math.Turns(0.125), rl.Color {156, 102, 62, 255}, 0.04, 251)
+	mb_prism(&mb, v3(0, 5.2, 0), 0.78, 0.0, 0.85, 4, math.Turns(0.125), rl.Color {188, 74, 44, 255}, 0.03, 255)
+	mb_box(&mb, v3(0, 4.45, 0.55), 0.42, 0.42, 0.62, rl.Color {88, 56, 38, 255})
 	return mb_upload(&mb)
 }
 
 build_windmill_blades_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	sail, spar := rl.Color{248, 236, 206, 255}, rl.Color{118, 74, 44, 255}
+	sail, spar := rl.Color {248, 236, 206, 255}, rl.Color {118, 74, 44, 255}
 	mb_box(&mb, v3(0, 0.15, 0), 0.14, 2.35, 0.10, spar)
 	mb_box(&mb, v3(0.32, 0.55, 0.04), 0.56, 1.80, 0.06, sail)
 	mb_box(&mb, v3(0, -2.50, 0), 0.14, 2.35, 0.10, spar)
@@ -322,39 +328,39 @@ build_windmill_blades_mesh :: proc() -> rl.Mesh {
 	mb_box(&mb, v3(1.45, -0.63, 0.04), 1.80, 0.56, 0.06, sail)
 	mb_box(&mb, v3(-1.32, -0.07, 0), 2.35, 0.14, 0.10, spar)
 	mb_box(&mb, v3(-1.45, 0.07, 0.04), 1.80, 0.56, 0.06, sail)
-	mb_box(&mb, v3(0, -0.18, 0.08), 0.36, 0.36, 0.24, rl.Color{198, 76, 44, 255})
+	mb_box(&mb, v3(0, -0.18, 0.08), 0.36, 0.36, 0.24, rl.Color {198, 76, 44, 255})
 	return mb_upload(&mb)
 }
 
 build_lantern_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	mb_prism(&mb, v3(0, 0.0, 0), 0.55, 0.95, 1.15, 6, math.Turns(0.0), rl.Color{255, 252, 235, 255}, 0.03, 271)
-	mb_prism(&mb, v3(0, 1.15, 0), 0.95, 0.45, 0.95, 6, math.Turns(0.0), rl.Color{255, 224, 140, 255}, 0.03, 272)
-	mb_prism(&mb, v3(0, 2.10, 0), 0.52, 0.0, 0.32, 6, math.Turns(0.0), rl.Color{216, 86, 62, 255}, 0.02, 273)
-	mb_prism(&mb, v3(0, -0.65, 0), 0.10, 0.22, 0.65, 5, math.Turns(0.03), rl.Color{236, 88, 66, 255}, 0.03, 274)
+	mb_prism(&mb, v3(0, 0.0, 0), 0.55, 0.95, 1.15, 6, math.Turns(0.0), rl.Color {255, 252, 235, 255}, 0.03, 271)
+	mb_prism(&mb, v3(0, 1.15, 0), 0.95, 0.45, 0.95, 6, math.Turns(0.0), rl.Color {255, 224, 140, 255}, 0.03, 272)
+	mb_prism(&mb, v3(0, 2.10, 0), 0.52, 0.0, 0.32, 6, math.Turns(0.0), rl.Color {216, 86, 62, 255}, 0.02, 273)
+	mb_prism(&mb, v3(0, -0.65, 0), 0.10, 0.22, 0.65, 5, math.Turns(0.03), rl.Color {236, 88, 66, 255}, 0.03, 274)
 	return mb_upload(&mb)
 }
 
 build_lava_spire_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	basalt, dark := rl.Color{54, 46, 56, 255}, rl.Color{38, 32, 42, 255}
+	basalt, dark := rl.Color {54, 46, 56, 255}, rl.Color {38, 32, 42, 255}
 	mb_prism(&mb, v3(0, 0, 0), 1.95, 1.25, 3.8, 6, math.Turns(0.03), dark, 0.16, 281)
-	mb_prism(&mb, v3(0.08, 3.6, -0.05), 1.28, 0.85, 0.75, 6, math.Turns(0.06), rl.Color{255, 128, 28, 255}, 0.10, 282)
+	mb_prism(&mb, v3(0.08, 3.6, -0.05), 1.28, 0.85, 0.75, 6, math.Turns(0.06), rl.Color {255, 128, 28, 255}, 0.10, 282)
 	mb_prism(&mb, v3(0.05, 4.3, 0.0), 0.92, 0.0, 3.9, 5, math.Turns(0.08), basalt, 0.14, 283)
 	mb_prism(&mb, v3(-0.85, 0, 0.55), 0.82, 0.0, 3.2, 5, math.Turns(0.17), dark, 0.14, 284)
-	mb_prism(&mb, v3(0.05, 7.6, 0.0), 0.35, 0.0, 0.9, 5, math.Turns(0.08), rl.Color{255, 228, 96, 255}, 0.05, 285)
+	mb_prism(&mb, v3(0.05, 7.6, 0.0), 0.35, 0.0, 0.9, 5, math.Turns(0.08), rl.Color {255, 228, 96, 255}, 0.05, 285)
 	return mb_upload(&mb)
 }
 
 build_ice_spire_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	mb_prism(&mb, v3(0, -2.2, 0), 0.0, 1.35, 2.2, 5, math.Turns(0.02), rl.Color{136, 198, 232, 255}, 0.12, 290)
-	mb_prism(&mb, v3(0, 0, 0), 1.35, 0.55, 4.6, 5, math.Turns(0.02), rl.Color{212, 244, 255, 255}, 0.12, 291)
-	mb_prism(&mb, v3(0, 4.6, 0), 0.55, 0.0, 2.8, 5, math.Turns(0.02), rl.Color{248, 255, 255, 255}, 0.08, 292)
-	mb_prism(&mb, v3(0.95, -1.0, 0.4), 0.0, 0.72, 1.0, 5, math.Turns(0.14), rl.Color{140, 200, 235, 255}, 0.10, 295)
-	mb_prism(&mb, v3(0.95, 0, 0.4), 0.72, 0.0, 3.8, 5, math.Turns(0.14), rl.Color{194, 236, 255, 255}, 0.10, 293)
-	mb_prism(&mb, v3(-0.85, -0.9, -0.45), 0.0, 0.65, 0.9, 5, math.Turns(0.27), rl.Color{150, 208, 240, 255}, 0.10, 296)
-	mb_prism(&mb, v3(-0.85, 0, -0.45), 0.65, 0.0, 3.1, 5, math.Turns(0.27), rl.Color{224, 248, 255, 255}, 0.10, 294)
+	mb_prism(&mb, v3(0, -2.2, 0), 0.0, 1.35, 2.2, 5, math.Turns(0.02), rl.Color {136, 198, 232, 255}, 0.12, 290)
+	mb_prism(&mb, v3(0, 0, 0), 1.35, 0.55, 4.6, 5, math.Turns(0.02), rl.Color {212, 244, 255, 255}, 0.12, 291)
+	mb_prism(&mb, v3(0, 4.6, 0), 0.55, 0.0, 2.8, 5, math.Turns(0.02), rl.Color {248, 255, 255, 255}, 0.08, 292)
+	mb_prism(&mb, v3(0.95, -1.0, 0.4), 0.0, 0.72, 1.0, 5, math.Turns(0.14), rl.Color {140, 200, 235, 255}, 0.10, 295)
+	mb_prism(&mb, v3(0.95, 0, 0.4), 0.72, 0.0, 3.8, 5, math.Turns(0.14), rl.Color {194, 236, 255, 255}, 0.10, 293)
+	mb_prism(&mb, v3(-0.85, -0.9, -0.45), 0.0, 0.65, 0.9, 5, math.Turns(0.27), rl.Color {150, 208, 240, 255}, 0.10, 296)
+	mb_prism(&mb, v3(-0.85, 0, -0.45), 0.65, 0.0, 3.1, 5, math.Turns(0.27), rl.Color {224, 248, 255, 255}, 0.10, 294)
 	return mb_upload(&mb)
 }
 
@@ -380,7 +386,7 @@ build_boost_chevron_mesh :: proc() -> rl.Mesh {
 
 build_lift_pylon_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	steel := oklch_color(0.46, 0.04, math.Turns(0.68))
+	steel  := oklch_color(0.46, 0.04, math.Turns(0.68))
 	accent := oklch_color(0.72, 0.17, math.Turns(0.12))
 	mb_prism(&mb, v3(0, 0, 0), 1.3, 0.45, 16.0, 4, math.Turns(0.125), steel, 0.01, 320)
 	mb_box(&mb, v3(0, 15.6, 0), 7.4, 0.7, 0.7, steel)
@@ -391,7 +397,7 @@ build_lift_pylon_mesh :: proc() -> rl.Mesh {
 
 build_signpost_mesh :: proc() -> rl.Mesh {
 	mb: Mesh_Builder
-	wood := rl.Color{132, 86, 52, 255}
+	wood := rl.Color {132, 86, 52, 255}
 	mb_box(&mb, v3(0, 0, 0), 0.28, 3.6, 0.28, wood)
 	mb_box(&mb, v3(0.85, 2.8, 0), 1.9, 0.48, 0.12, oklch_color(0.74, 0.18, math.Turns(0.14)))
 	mb_box(&mb, v3(-0.85, 2.2, 0), 1.9, 0.48, 0.12, oklch_color(0.72, 0.15, math.Turns(0.58)))
@@ -401,34 +407,34 @@ build_signpost_mesh :: proc() -> rl.Mesh {
 load_world_models :: proc() {
 	if world_models_loaded do return
 	// Sculpted smooth-normal Blender assets loaded from standard Wavefront .obj embedded in .rodata!
-	world_meshes[.Pine] = load_obj_mesh(.Obj_Pine)
-	world_meshes[.Chalet] = load_obj_mesh(.Obj_Chalet)
+	world_meshes[.Pine]       = load_obj_mesh(.Obj_Pine)
+	world_meshes[.Chalet]     = load_obj_mesh(.Obj_Chalet)
 	world_meshes[.Lift_Cabin] = load_obj_mesh(.Obj_Lift_Cabin)
 	world_meshes[.Boost_Ring] = load_obj_mesh(.Obj_Boost_Ring)
 	world_meshes[.Festival_Arch] = load_obj_mesh(.Obj_Festival_Arch)
-	world_meshes[.Rock_Arch] = load_obj_mesh(.Obj_Rock_Arch)
+	world_meshes[.Rock_Arch]     = load_obj_mesh(.Obj_Rock_Arch)
 	// Compact secondary procedural props
-	world_meshes[.Rock] = build_rock_mesh()
-	world_meshes[.Cactus] = build_cactus_mesh()
-	world_meshes[.Mesa] = build_mesa_mesh()
-	world_meshes[.Islet] = build_islet_mesh()
-	world_meshes[.Crystal] = build_crystal_mesh()
+	world_meshes[.Rock]         = build_rock_mesh()
+	world_meshes[.Cactus]       = build_cactus_mesh()
+	world_meshes[.Mesa]         = build_mesa_mesh()
+	world_meshes[.Islet]        = build_islet_mesh()
+	world_meshes[.Crystal]      = build_crystal_mesh()
 	world_meshes[.Snowman_Body] = build_snowman_body_mesh()
-	world_meshes[.Snowman_Arm] = build_snowman_arm_mesh()
-	world_meshes[.Windmill_Tower] = build_windmill_tower_mesh()
+	world_meshes[.Snowman_Arm]  = build_snowman_arm_mesh()
+	world_meshes[.Windmill_Tower]  = build_windmill_tower_mesh()
 	world_meshes[.Windmill_Blades] = build_windmill_blades_mesh()
-	world_meshes[.Lantern] = build_lantern_mesh()
-	world_meshes[.Lava_Spire] = build_lava_spire_mesh()
-	world_meshes[.Ice_Spire] = build_ice_spire_mesh()
-	world_meshes[.Eq_Block] = build_eq_block_mesh()
-	world_meshes[.Pennant] = build_pennant_mesh()
-	world_meshes[.Boost_Chevron] = build_boost_chevron_mesh()
-	world_meshes[.Lift_Pylon] = build_lift_pylon_mesh()
-	world_meshes[.Signpost] = build_signpost_mesh()
+	world_meshes[.Lantern]         = build_lantern_mesh()
+	world_meshes[.Lava_Spire]      = build_lava_spire_mesh()
+	world_meshes[.Ice_Spire]       = build_ice_spire_mesh()
+	world_meshes[.Eq_Block]        = build_eq_block_mesh()
+	world_meshes[.Pennant]         = build_pennant_mesh()
+	world_meshes[.Boost_Chevron]   = build_boost_chevron_mesh()
+	world_meshes[.Lift_Pylon]      = build_lift_pylon_mesh()
+	world_meshes[.Signpost]        = build_signpost_mesh()
 
-	world_prop_material = rl.LoadMaterialDefault()
+	world_prop_material        = rl.LoadMaterialDefault()
 	world_prop_material.shader = fog_shader
-	world_models_loaded = true
+	world_models_loaded        = true
 }
 
 draw_world_mesh :: proc(kind: World_Model, transform: rl.Matrix, tint: rl.Color) {

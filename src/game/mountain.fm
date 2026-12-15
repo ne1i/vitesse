@@ -16,15 +16,15 @@
 #import "std:random"
 rl :: #import "../raylib"
 
-MT_GRID_X    :: 200
-MT_GRID_Z    :: 320
-MT_HALF_X    :: f32(460.0)
-MT_MIN_Z     :: f32(-40.0)
-MT_MAX_Z     :: f32(2120.0)
+MT_GRID_X :: 200
+MT_GRID_Z :: 320
+MT_HALF_X :: f32(460.0)
+MT_MIN_Z :: f32(-40.0)
+MT_MAX_Z :: f32(2120.0)
 MT_MAX_RAMPS :: 32
 MT_MAX_RAILS :: 32
 MT_MAX_RINGS :: 96
-MT_MAX_PADS  :: 48
+MT_MAX_PADS :: 48
 MT_MAX_PROPS :: 640
 
 MOUNTAIN_PALETTE_STEPS :: 16
@@ -33,15 +33,17 @@ MOUNTAIN_PALETTE_STEPS :: 16
 // cool cobalt valley shadows -> sunlit snow -> warm golden-peach alpine peaks.
 bake_mountain_palette :: proc() -> [MOUNTAIN_PALETTE_STEPS]rl.Color {
 	pal: [MOUNTAIN_PALETTE_STEPS]rl.Color
-	for i in 0 ..< MOUNTAIN_PALETTE_STEPS {
+
+	for i in 0..<MOUNTAIN_PALETTE_STEPS {
 		t := f64(i) / f64(MOUNTAIN_PALETTE_STEPS - 1)
 		l := f32(math.lerp(0.54, 0.97, math.smooth_step(0.0, 1.0, t)))
 		c := f32(math.lerp(0.11, 0.055, t))
 		// Cool blue-indigo shadow at low elevation transitioning to sunlit warm cream-gold on peaks
-		h := math.Turns(math.lerp(0.70, 0.16, math.smoother_step(0.15, 0.95, t)))
-		s := color.to_srgb8(color.Oklch{lightness = l, chroma = c, hue = h, alpha = 1.0})
-		pal[i] = rl.Color{s.r, s.g, s.b, s.a}
+		h     := math.Turns(math.lerp(0.70, 0.16, math.smoother_step(0.15, 0.95, t)))
+		s     := color.to_srgb8(color.Oklch {lightness = l, chroma = c, hue = h, alpha = 1.0})
+		pal[i] = rl.Color {s.r, s.g, s.b, s.a}
 	}
+
 	return pal
 }
 
@@ -53,11 +55,11 @@ Mt_Drop_Point :: struct {
 	heading: math.Turns,
 }
 
-MT_DROP_POINTS :: [4]Mt_Drop_Point{
-	{"SOMMET - PARC SSX",        0.0,    6.0, math.Turns(0.0)},
-	{"CANYON HALFPIPE",          0.0,  110.0, math.Turns(0.0)},
-	{"CRETE DES SAPINS",      -195.0,  420.0, math.Turns(0.01)},
-	{"COULOIR DU DIABLE",      205.0,  420.0, math.Turns(-0.01)},
+MT_DROP_POINTS :: [4]Mt_Drop_Point {
+	{"SOMMET - PARC SSX", 0.0, 6.0, math.Turns(0.0)},
+	{"CANYON HALFPIPE", 0.0, 110.0, math.Turns(0.0)},
+	{"CRETE DES SAPINS", -195.0, 420.0, math.Turns(0.01)},
+	{"COULOIR DU DIABLE", 205.0, 420.0, math.Turns(-0.01)},
 }
 
 Mt_Ramp :: struct {
@@ -70,10 +72,10 @@ Mt_Ramp :: struct {
 }
 
 Mt_Rail :: struct {
-	a, b:    geometry.Vec3,
-	bounds:  geometry.Aabb3,
-	color:   rl.Color,
-	glow:    rl.Color,
+	a, b:   geometry.Vec3,
+	bounds: geometry.Aabb3,
+	color:  rl.Color,
+	glow:   rl.Color,
 }
 
 Mt_Ring :: struct {
@@ -114,17 +116,17 @@ Mt_World :: struct {
 	initialized: bool,
 	mesh_ready:  bool,
 	model:       rl.Model,
-	vh:          []f32, // exact GPU terrain mesh vertex heights for zero-clipping barycentric queries
-	ramps:       [MT_MAX_RAMPS]Mt_Ramp,
-	ramp_count:  int,
-	rails:       [MT_MAX_RAILS]Mt_Rail,
-	rail_count:  int,
-	rings:       [MT_MAX_RINGS]Mt_Ring,
-	ring_count:  int,
-	pads:        [MT_MAX_PADS]Mt_Pad,
-	pad_count:   int,
-	props:       [MT_MAX_PROPS]Mt_Prop,
-	prop_count:  int,
+	vh:         []f32, // exact GPU terrain mesh vertex heights for zero-clipping barycentric queries
+	ramps:      [MT_MAX_RAMPS]Mt_Ramp,
+	ramp_count: int,
+	rails:      [MT_MAX_RAILS]Mt_Rail,
+	rail_count: int,
+	rings:      [MT_MAX_RINGS]Mt_Ring,
+	ring_count: int,
+	pads:       [MT_MAX_PADS]Mt_Pad,
+	pad_count:  int,
+	props:      [MT_MAX_PROPS]Mt_Prop,
+	prop_count: int,
 }
 
 Mt_Rider :: struct {
@@ -145,7 +147,7 @@ Mt_Rider :: struct {
 	ring_chain:  int,
 	rail_cd:     f32,
 	drop_idx:    int,
-	p:           Player,
+	p: Player,
 }
 
 mt_world: ^Mt_World
@@ -207,42 +209,43 @@ mountain_base_height :: proc "contextless" (x, z: f32) -> f32 {
 
 	// Towering mountain peaks flanking the alpine valley corridor
 	edge_wall := (x * x) * 0.00085
-	peaks := 36.0 * math.sin(x * 0.015 + z * 0.005) * math.cos(z * 0.006 - x * 0.004) +
-	         14.0 * math.sin(x * 0.032 - z * 0.014)
+	peaks     := 36.0 * math.sin(x * 0.015 + z * 0.005) * math.cos(z * 0.006 - x * 0.004) +
+	14.0 * math.sin(x * 0.032 - z * 0.014)
 
 	// Giant carved U-shaped SSX natural halfpipe along the Center Park run!
-	px := mt_park_trail_x(zf)
+	px   := mt_park_trail_x(zf)
 	dx_p := fabs_f32(x - px)
 	// Halfpipe active strongly from z=45..1980: smooth flat floor (|dx|<13), rising steeply up 28 m curved snow walls!
-	hp_u := clamp_f32((dx_p - 12.0) / 34.0, 0.0, 1.0)
+	hp_u   := clamp_f32((dx_p - 12.0) / 34.0, 0.0, 1.0)
 	hp_env := f32(math.smooth_step(30.0, 90.0, f64(zf))) * (1.0 - f32(math.smooth_step(1920.0, 2060.0, f64(zf))))
 	// Keep side trails carved cleanly so all 3 runs remain deep canyons separated by dramatic ridges
 	dist, zone := mt_nearest_trail(x, zf)
-	trail_w := f32(28.0) if zone == 0 else (f32(24.0) if zone == 1 else f32(22.0))
-	in_trail := 1.0 - f32(math.smoother_step(f64(trail_w * 0.42), f64(trail_w * 1.40), f64(dist)))
+	trail_w    := f32(28.0) if zone == 0 else (f32(24.0) if zone == 1 else f32(22.0))
+	in_trail   := 1.0 - f32(math.smoother_step(f64(trail_w * 0.42), f64(trail_w * 1.40), f64(dist)))
 	// Steep carved U-canyon cross-section on every trail!
-	u_wall := clamp_f32((dist - 10.0) / 28.0, 0.0, 1.0)
+	u_wall   := clamp_f32((dist - 10.0) / 28.0, 0.0, 1.0)
 	canyon_u := (u_wall * u_wall * 26.0 - 16.0) * (1.0 - f32(math.smooth_step(36.0, 68.0, f64(dist)))) * hp_env
 	// Extra steep halfpipe coping lip in Zone 0 (z = 70..520)
 	pipe_zone := f32(math.smooth_step(55.0, 100.0, f64(zf))) * (1.0 - f32(math.smooth_step(470.0, 540.0, f64(zf))))
 	superpipe := (hp_u * hp_u * 22.0) * pipe_zone * (1.0 - f32(math.smooth_step(48.0, 82.0, f64(dx_p))))
 
-	rough := peaks * (1.0 - 0.86 * in_trail)
+	rough       := peaks * (1.0 - 0.86 * in_trail)
 	chute_extra := -26.0 * in_trail if (zone == 2 && zf > 260.0) else f32(0.0)
 
 	h := slope + cliffs + edge_wall + rough + canyon_u + superpipe + chute_extra
 
 	// Summit start launch deck (z < 36) smoothly pitching down into the drop-in!
 	summit_k := 1.0 - f32(math.smooth_step(-20.0, 56.0, f64(zf)))
-	h = lerp_f32(h, 1124.0 - zf * 0.20 + (x * x) * 0.0012, summit_k * 0.85)
+	h         = lerp_f32(h, 1124.0 - zf * 0.20 + (x * x) * 0.0012, summit_k * 0.85)
 	return h
 }
 
 mountain_height :: proc "contextless" (x, z: f32) -> f32 {
 	h := mountain_base_height(x, z)
 	if mt_world == nil do return h
-	for i in 0 ..< mt_world.ramp_count {
-		r := mt_world.ramps[i]
+
+	for i in 0..<mt_world.ramp_count {
+		r  := mt_world.ramps[i]
 		dx := fabs_f32(x - r.x)
 		dz := z - r.z
 		if dx > r.width * 0.65 || dz < -3.0 || dz > r.length + 3.0 do continue
@@ -251,12 +254,13 @@ mountain_height :: proc "contextless" (x, z: f32) -> f32 {
 			u := clamp_f32(dz / r.length, 0.0, 1.0)
 			// Crisp concave SSX kicker curve: smooth entry transitioning to upward launch lip!
 			lift := r.height * (u * u * (1.40 - 0.40 * u))
-			h += lift * lat
+			h    += lift * lat
 		} else {
 			u := clamp_f32((dz - r.length) / 3.0, 0.0, 1.0)
 			h += r.height * (1.0 - u) * lat
 		}
 	}
+
 	return h
 }
 
@@ -264,7 +268,7 @@ mountain_normal :: proc "contextless" (x, z: f32) -> geometry.Vec3 {
 	eps :: f32(0.75)
 	hx := mountain_height(x + eps, z) - mountain_height(x - eps, z)
 	hz := mountain_height(x, z + eps) - mountain_height(x, z - eps)
-	return geometry.vec3_normalize(geometry.Vec3{-hx, 2.0 * eps, -hz})
+	return geometry.vec3_normalize(geometry.Vec3 {-hx, 2.0 * eps, -hz})
 }
 
 // Populates the exact terrain mesh vertex height grid once (usable both headless and in GPU render).
@@ -279,9 +283,11 @@ mt_bake_height_grid :: proc() {
 	}
 	dx := (MT_HALF_X * 2.0) / f32(MT_GRID_X)
 	dz := (MT_MAX_Z - MT_MIN_Z) / f32(MT_GRID_Z)
-	for iz in 0 ..= MT_GRID_Z {
+
+	for iz in 0..=MT_GRID_Z {
 		z := MT_MIN_Z + f32(iz) * dz
-		for ix in 0 ..= MT_GRID_X {
+
+		for ix in 0..=MT_GRID_X {
 			x := -MT_HALF_X + f32(ix) * dx
 			mt_world.vh[iz * stride + ix] = mountain_height(x, z)
 		}
@@ -293,20 +299,20 @@ mt_bake_height_grid :: proc() {
 // Guarantees 0.000 m discrepancy between physics ground and rendered snow triangles!
 mountain_surface_height :: proc "contextless" (x, z: f32) -> f32 {
 	if mt_world == nil || len(mt_world.vh) == 0 do return mountain_height(x, z)
-	dx := (MT_HALF_X * 2.0) / f32(MT_GRID_X)
-	dz := (MT_MAX_Z - MT_MIN_Z) / f32(MT_GRID_Z)
-	gx := clamp_f32((x + MT_HALF_X) / dx, 0.0, f32(MT_GRID_X) - 1e-4)
-	gz := clamp_f32((z - MT_MIN_Z) / dz, 0.0, f32(MT_GRID_Z) - 1e-4)
-	ix := int(gx)
-	iz := int(gz)
-	fx := gx - f32(ix)
-	fz := gz - f32(iz)
+	dx     := (MT_HALF_X * 2.0) / f32(MT_GRID_X)
+	dz     := (MT_MAX_Z - MT_MIN_Z) / f32(MT_GRID_Z)
+	gx     := clamp_f32((x + MT_HALF_X) / dx, 0.0, f32(MT_GRID_X) - 1e-4)
+	gz     := clamp_f32((z - MT_MIN_Z) / dz, 0.0, f32(MT_GRID_Z) - 1e-4)
+	ix     := int(gx)
+	iz     := int(gz)
+	fx     := gx - f32(ix)
+	fz     := gz - f32(iz)
 	stride := MT_GRID_X + 1
-	i00 := iz * stride + ix
-	h00 := mt_world.vh[i00]
-	h10 := mt_world.vh[i00 + 1]
-	h01 := mt_world.vh[i00 + stride]
-	h11 := mt_world.vh[i00 + stride + 1]
+	i00    := iz * stride + ix
+	h00    := mt_world.vh[i00]
+	h10    := mt_world.vh[i00 + 1]
+	h01    := mt_world.vh[i00 + stride]
+	h11    := mt_world.vh[i00 + stride + 1]
 	if fx <= fz {
 		return h00 + fx * (h11 - h01) + fz * (h01 - h00)
 	}
@@ -318,16 +324,16 @@ mountain_surface_normal :: proc "contextless" (x, z: f32) -> geometry.Vec3 {
 	eps :: f32(1.1)
 	hx := mountain_surface_height(x + eps, z) - mountain_surface_height(x - eps, z)
 	hz := mountain_surface_height(x, z + eps) - mountain_surface_height(x, z - eps)
-	return geometry.vec3_normalize(geometry.Vec3{-hx, 2.0 * eps, -hz})
+	return geometry.vec3_normalize(geometry.Vec3 {-hx, 2.0 * eps, -hz})
 }
 
 // 2-point board nose+tail support on the exact mesh triangles so neither tip clips concave or convex snow!
 mountain_board_support :: proc "contextless" (x, z, fx, fz: f32) -> (gh: f32, pitch: f32) {
 	half_b :: f32(0.55)
-	hc := mountain_surface_height(x, z)
-	hf := mountain_surface_height(x + fx * half_b, z + fz * half_b)
-	hb := mountain_surface_height(x - fx * half_b, z - fz * half_b)
-	gh = fmax_f32(hc, 0.5 * (hf + hb)) + 0.02
+	hc   := mountain_surface_height(x, z)
+	hf   := mountain_surface_height(x + fx * half_b, z + fz * half_b)
+	hb   := mountain_surface_height(x - fx * half_b, z - fz * half_b)
+	gh    = fmax_f32(hc, 0.5 * (hf + hb)) + 0.02
 	pitch = math.atan2(hf - hb, 2.0 * half_b)
 	return gh, pitch
 }
@@ -352,20 +358,20 @@ mountain_zone_name :: proc "contextless" (x, z: f32) -> string {
 
 mt_add_rail :: proc(x0, z0, x1, z1, h0, h1: f32, col: rl.Color) {
 	if mt_world.rail_count >= MT_MAX_RAILS do return
-	a := geometry.Vec3{x0, mountain_height(x0, z0) + h0, z0}
-	b := geometry.Vec3{x1, mountain_height(x1, z1) + h1, z1}
+	a := geometry.Vec3 {x0, mountain_height(x0, z0) + h0, z0}
+	b := geometry.Vec3 {x1, mountain_height(x1, z1) + h1, z1}
 	pad :: f32(3.4)
-	bounds := geometry.Aabb3{
-		minimum = geometry.Vec3{fmin_f32(a.x, b.x) - pad, fmin_f32(a.y, b.y) - 3.0, fmin_f32(a.z, b.z) - pad},
-		maximum = geometry.Vec3{fmax_f32(a.x, b.x) + pad, fmax_f32(a.y, b.y) + 4.5, fmax_f32(a.z, b.z) + pad},
+	bounds := geometry.Aabb3 {
+		minimum = geometry.Vec3 {fmin_f32(a.x, b.x) - pad, fmin_f32(a.y, b.y) - 3.0, fmin_f32(a.z, b.z) - pad},
+		maximum = geometry.Vec3 {fmax_f32(a.x, b.x) + pad, fmax_f32(a.y, b.y) + 4.5, fmax_f32(a.z, b.z) + pad},
 	}
-	mt_world.rails[mt_world.rail_count] = Mt_Rail{a = a, b = b, bounds = bounds, color = col, glow = rl.Color{255, 240, 180, 255}}
+	mt_world.rails[mt_world.rail_count] = Mt_Rail {a = a, b = b, bounds = bounds, color = col, glow = rl.Color {255, 240, 180, 255}}
 	mt_world.rail_count += 1
 }
 
 mt_add_ring_world :: proc(pos: geometry.Vec3, yaw: math.Turns, pitch: f32, chain: int) {
 	if mt_world.ring_count >= MT_MAX_RINGS do return
-	mt_world.rings[mt_world.ring_count] = Mt_Ring{
+	mt_world.rings[mt_world.ring_count] = Mt_Ring {
 		pos    = pos,
 		yaw    = yaw,
 		pitch  = pitch,
@@ -377,14 +383,14 @@ mt_add_ring_world :: proc(pos: geometry.Vec3, yaw: math.Turns, pitch: f32, chain
 
 mt_add_pad :: proc(x, z: f32) {
 	if mt_world.pad_count >= MT_MAX_PADS do return
-	mt_world.pads[mt_world.pad_count] = Mt_Pad{x = x, z = z}
+	mt_world.pads[mt_world.pad_count] = Mt_Pad {x = x, z = z}
 	mt_world.pad_count += 1
 }
 
 mt_add_prop :: proc(kind: Mt_Prop_Kind, x, z, scale: f32, yaw: math.Turns, col: rl.Color) {
 	if mt_world.prop_count >= MT_MAX_PROPS do return
 	y := mountain_base_height(x, z)
-	mt_world.props[mt_world.prop_count] = Mt_Prop{pos = v3(x, y, z), scale = scale, yaw = yaw, color = col, kind = kind}
+	mt_world.props[mt_world.prop_count] = Mt_Prop {pos = v3(x, y, z), scale = scale, yaw = yaw, color = col, kind = kind}
 	mt_world.prop_count += 1
 }
 
@@ -392,7 +398,7 @@ mt_add_prop :: proc(kind: Mt_Prop_Kind, x, z, scale: f32, yaw: math.Turns, col: 
 // ballistic flight parabola off the ramp lip (no artificial moon-gravity launch!).
 mt_add_kicker_with_hoops :: proc(x, z, width, length, height, pop, v_nom: f32) {
 	if mt_world.ramp_count >= MT_MAX_RAMPS do return
-	mt_world.ramps[mt_world.ramp_count] = Mt_Ramp{
+	mt_world.ramps[mt_world.ramp_count] = Mt_Ramp {
 		x = x, z = z, width = width, length = length, height = height, pop = pop, nom_speed = v_nom,
 	}
 	mt_world.ramp_count += 1
@@ -400,24 +406,25 @@ mt_add_kicker_with_hoops :: proc(x, z, width, length, height, pop, v_nom: f32) {
 	z_lip := z + length
 	y_lip := mountain_height(x, z_lip)
 	// Real tangent slope right at the lip (2 m lookback) + modest natural kicker pop
-	y_prev := mountain_height(x, z_lip - 2.5)
+	y_prev    := mountain_height(x, z_lip - 2.5)
 	lip_slope := (y_lip - y_prev) / 2.5
-	lip_len := math.sqrt(1.0 + lip_slope * lip_slope)
-	vz := v_nom / lip_len
-	vy := v_nom * (lip_slope / lip_len) + pop
+	lip_len   := math.sqrt(1.0 + lip_slope * lip_slope)
+	vz        := v_nom / lip_len
+	vy        := v_nom * (lip_slope / lip_len) + pop
 
 	// Place 3 boost rings along the real natural ballistic arc (rising -> apex -> descending)
-	ring_times := [3]f32{0.28, 0.58, 0.90}
-	for k in 0 ..< 3 {
-		t := ring_times[k]
+	ring_times := [3]f32 {0.28, 0.58, 0.90}
+
+	for k in 0..<3 {
+		t  := ring_times[k]
 		rx := x
 		rz := z_lip + vz * t
 		ry := y_lip + 1.0 + vy * t - 0.5 * GRAVITY * t * t
 		gy := mountain_height(rx, rz) + 3.2
 		if ry < gy do ry = gy
-		vy_t := vy - GRAVITY * t
+		vy_t    := vy - GRAVITY * t
 		r_pitch := math.atan2(vy_t, vz)
-		mt_add_ring_world(geometry.Vec3{rx, ry, rz}, math.Turns(0.0), r_pitch, k + 1)
+		mt_add_ring_world(geometry.Vec3 {rx, ry, rz}, math.Turns(0.0), r_pitch, k + 1)
 	}
 }
 
@@ -427,7 +434,7 @@ init_mountain_data :: proc() {
 	mt_world.ramp_count = 0
 	mt_world.rail_count = 0
 	mt_world.ring_count = 0
-	mt_world.pad_count = 0
+	mt_world.pad_count  = 0
 	mt_world.prop_count = 0
 
 	// 1. CENTER SPINE — "PARC SSX"
@@ -440,8 +447,9 @@ init_mountain_data :: proc() {
 	mt_add_rail(13.5, 165.0, mt_park_trail_x(218.0) + 13.5, 218.0, 0.85, 2.4, oklch_color(0.86, 0.20, math.Turns(0.22)))
 
 	// 5 Massive Step-Down Cliff Mega-Kickers with EXACT Ballistic 3-Hoop Chains!
-	cliff_kickers := [5]f32{252.0, 572.0, 932.0, 1332.0, 1732.0}
-	for i in 0 ..< len(cliff_kickers) {
+	cliff_kickers := [5]f32 {252.0, 572.0, 932.0, 1332.0, 1732.0}
+
+	for i in 0..<len(cliff_kickers) {
 		kz := cliff_kickers[i]
 		kx := mt_park_trail_x(kz)
 		mt_add_pad(kx, kz - 38.0)
@@ -450,27 +458,29 @@ init_mountain_data :: proc() {
 
 		// Long glowing Ride-On Sky-Rail in the landing bowl after each cliff drop!
 		if i < 4 {
-			r0 := kz + 135.0
-			r1 := r0 + 68.0
+			r0   := kz + 135.0
+			r1   := r0 + 68.0
 			side := f32(0.0) if (i % 2) == 0 else f32(-6.0)
-			col := oklch_color(0.82, 0.21, math.Turns(0.56) if (i % 2) == 0 else math.Turns(0.10))
+			col  := oklch_color(0.82, 0.21, math.Turns(0.56) if (i % 2) == 0 else math.Turns(0.10))
 			mt_add_rail(mt_park_trail_x(r0) + side, r0, mt_park_trail_x(r1) + side, r1, 0.65, 3.6, col)
 		}
 	}
 
 	// 2. WEST FOREST LINE — "CRETE DES SAPINS"
-	west_z := [4]f32{450.0, 820.0, 1210.0, 1610.0}
-	for i in 0 ..< len(west_z) {
+	west_z := [4]f32 {450.0, 820.0, 1210.0, 1610.0}
+
+	for i in 0..<len(west_z) {
 		wz := west_z[i]
 		wx := mt_west_trail_x(wz)
 		mt_add_pad(wx, wz - 32.0)
 		mt_add_kicker_with_hoops(wx, wz, 13.0, 18.0, 3.8, 2.2, 46.0)
-		mt_add_rail(mt_west_trail_x(wz + 115.0), wz + 115.0, mt_west_trail_x(wz + 170.0), wz + 170.0, 0.65, 2.8, rl.Color{235, 164, 68, 255})
+		mt_add_rail(mt_west_trail_x(wz + 115.0), wz + 115.0, mt_west_trail_x(wz + 170.0), wz + 170.0, 0.65, 2.8, rl.Color {235, 164, 68, 255})
 	}
 
 	// 3. EAST EXTREME CHUTE — "COULOIR DU DIABLE"
-	east_z := [4]f32{460.0, 840.0, 1240.0, 1640.0}
-	for i in 0 ..< len(east_z) {
+	east_z := [4]f32 {460.0, 840.0, 1240.0, 1640.0}
+
+	for i in 0..<len(east_z) {
 		ez := east_z[i]
 		ex := mt_east_trail_x(ez)
 		mt_add_pad(ex, ez - 35.0)
@@ -503,20 +513,20 @@ init_mountain_data :: proc() {
 		return lo + (hi - lo) * f32(random.next_unit_f64(g))
 	}
 
-	for _ in 0 ..< 760 {
-		px := rand_f32(&rng, -MT_HALF_X + 35.0, MT_HALF_X - 35.0)
-		pz := rand_f32(&rng, 45.0, MT_MAX_Z - 60.0)
+	for _ in 0..<760 {
+		px         := rand_f32(&rng, -MT_HALF_X + 35.0, MT_HALF_X - 35.0)
+		pz         := rand_f32(&rng, 45.0, MT_MAX_Z - 60.0)
 		dist, zone := mt_nearest_trail(px, pz)
 		if dist < 21.0 do continue // keep groomed runs & halfpipe floor clear!
 		yaw := math.Turns(random.next_unit_f64(&rng))
-		r := f32(random.next_unit_f64(&rng))
+		r   := f32(random.next_unit_f64(&rng))
 		if zone == 2 && px > 120.0 {
 			if r < 0.48 {
 				mt_add_prop(.IceSpire, px, pz, rand_f32(&rng, 1.1, 2.3), yaw, oklch_color(0.84, 0.14, math.Turns(0.58)))
 			} else if r < 0.78 {
 				mt_add_prop(.LavaSpire, px, pz, rand_f32(&rng, 0.9, 1.9), yaw, rl.WHITE)
 			} else {
-				mt_add_prop(.Rock, px, pz, rand_f32(&rng, 2.2, 4.8), yaw, rl.Color{74, 80, 102, 255})
+				mt_add_prop(.Rock, px, pz, rand_f32(&rng, 2.2, 4.8), yaw, rl.Color {74, 80, 102, 255})
 			}
 		} else if dist < 34.0 && r < 0.16 {
 			mt_add_prop(.Snowman, px, pz, rand_f32(&rng, 0.95, 1.35), yaw, rl.WHITE)
@@ -524,28 +534,31 @@ init_mountain_data :: proc() {
 			col := oklch_color(rand_f32(&rng, 0.36, 0.50), rand_f32(&rng, 0.10, 0.16), math.Turns(rand_f32(&rng, 0.38, 0.45)))
 			mt_add_prop(.Pine, px, pz, rand_f32(&rng, 1.4, 3.4), yaw, col)
 		} else {
-			mt_add_prop(.Rock, px, pz, rand_f32(&rng, 1.8, 4.5), yaw, rl.Color{92, 96, 118, 255})
+			mt_add_prop(.Rock, px, pz, rand_f32(&rng, 1.8, 4.5), yaw, rl.Color {92, 96, 118, 255})
 		}
 	}
 
 	mt_bake_height_grid()
+
 	// Snap rails, props, and rings onto exact baked terrain mesh heights (zero floating or sinking!)
-	for i in 0 ..< mt_world.rail_count {
-		rl_i := &mt_world.rails[i]
-		da := rl_i.a.y - mountain_height(rl_i.a.x, rl_i.a.z)
-		db := rl_i.b.y - mountain_height(rl_i.b.x, rl_i.b.z)
+	for i in 0..<mt_world.rail_count {
+		rl_i    := &mt_world.rails[i]
+		da      := rl_i.a.y - mountain_height(rl_i.a.x, rl_i.a.z)
+		db      := rl_i.b.y - mountain_height(rl_i.b.x, rl_i.b.z)
 		rl_i.a.y = mountain_surface_height(rl_i.a.x, rl_i.a.z) + da
 		rl_i.b.y = mountain_surface_height(rl_i.b.x, rl_i.b.z) + db
 		pad :: f32(3.4)
-		rl_i.bounds = geometry.Aabb3{
-			minimum = geometry.Vec3{fmin_f32(rl_i.a.x, rl_i.b.x) - pad, fmin_f32(rl_i.a.y, rl_i.b.y) - 3.0, fmin_f32(rl_i.a.z, rl_i.b.z) - pad},
-			maximum = geometry.Vec3{fmax_f32(rl_i.a.x, rl_i.b.x) + pad, fmax_f32(rl_i.a.y, rl_i.b.y) + 4.5, fmax_f32(rl_i.a.z, rl_i.b.z) + pad},
+		rl_i.bounds = geometry.Aabb3 {
+			minimum = geometry.Vec3 {fmin_f32(rl_i.a.x, rl_i.b.x) - pad, fmin_f32(rl_i.a.y, rl_i.b.y) - 3.0, fmin_f32(rl_i.a.z, rl_i.b.z) - pad},
+			maximum = geometry.Vec3 {fmax_f32(rl_i.a.x, rl_i.b.x) + pad, fmax_f32(rl_i.a.y, rl_i.b.y) + 4.5, fmax_f32(rl_i.a.z, rl_i.b.z) + pad},
 		}
 	}
-	for i in 0 ..< mt_world.prop_count {
-		pr := &mt_world.props[i]
+
+	for i in 0..<mt_world.prop_count {
+		pr      := &mt_world.props[i]
 		pr.pos.y = mountain_surface_height(pr.pos.x, pr.pos.z) - 0.15
 	}
+
 	mt_world.initialized = true
 }
 
@@ -559,36 +572,36 @@ build_mountain_mesh :: proc() {
 
 	vert_color :: proc "contextless" (x, z, h: f32) -> rl.Color {
 		dist, zone := mt_nearest_trail(x, z)
-		elev_t := clamp_f32((h - 140.0) / 960.0, 0.0, 1.0)
+		elev_t     := clamp_f32((h - 140.0) / 960.0, 0.0, 1.0)
 		// Smooth perceptual OKLab interpolation between palette stops (zero harsh banding!)
 		pos_f := elev_t * f32(MOUNTAIN_PALETTE_STEPS - 1)
-		i0 := clamp_f32(math.floor(pos_f), 0.0, f32(MOUNTAIN_PALETTE_STEPS - 2))
-		idx0 := int(i0)
-		base := mix_color_oklab(MOUNTAIN_PALETTE[idx0], MOUNTAIN_PALETTE[idx0 + 1], pos_f - i0)
+		i0    := clamp_f32(math.floor(pos_f), 0.0, f32(MOUNTAIN_PALETTE_STEPS - 2))
+		idx0  := int(i0)
+		base  := mix_color_oklab(MOUNTAIN_PALETTE[idx0], MOUNTAIN_PALETTE[idx0 + 1], pos_f - i0)
 
 		// Smooth steep granite cliff transition (blended via smoother_step, zero blocky squares!)
-		n := mountain_normal(x, z)
+		n      := mountain_normal(x, z)
 		rock_k := f32(math.smoother_step(0.84, 0.62, f64(n.y)))
 		if rock_k > 0.01 {
-			sun_k := clamp_f32(n.x * 0.5 + 0.5, 0.0, 1.0)
-			cliff_col := mix_color_oklab(rl.Color{64, 56, 98, 255}, rl.Color{132, 92, 118, 255}, sun_k)
-			base = mix_color_oklab(base, cliff_col, rock_k * 0.92)
+			sun_k     := clamp_f32(n.x * 0.5 + 0.5, 0.0, 1.0)
+			cliff_col := mix_color_oklab(rl.Color {64, 56, 98, 255}, rl.Color {132, 92, 118, 255}, sun_k)
+			base       = mix_color_oklab(base, cliff_col, rock_k * 0.92)
 		}
 
 		// Smooth groomed trail + halfpipe wall tint (continuous falloff, zero square checkerboard!)
 		trail_k := 1.0 - f32(math.smoother_step(11.0, 26.0, f64(dist)))
 		if trail_k > 0.01 {
 			wall_k := f32(math.smoother_step(10.0, 22.0, f64(dist)))
-			sun_k := clamp_f32(n.x * 0.5 + 0.5, 0.0, 1.0)
+			sun_k  := clamp_f32(n.x * 0.5 + 0.5, 0.0, 1.0)
 			trail_col: rl.Color
 			if zone == 0 {
-				floor_c := rl.Color{246, 244, 252, 255}
-				wall_c := mix_color_oklab(rl.Color{138, 176, 232, 255}, rl.Color{250, 186, 152, 255}, sun_k)
+				floor_c  := rl.Color {246, 244, 252, 255}
+				wall_c   := mix_color_oklab(rl.Color {138, 176, 232, 255}, rl.Color {250, 186, 152, 255}, sun_k)
 				trail_col = mix_color_oklab(floor_c, wall_c, wall_k)
 			} else if zone == 1 {
-				trail_col = mix_color_oklab(rl.Color{232, 242, 255, 255}, rl.Color{170, 206, 246, 255}, wall_k)
+				trail_col = mix_color_oklab(rl.Color {232, 242, 255, 255}, rl.Color {170, 206, 246, 255}, wall_k)
 			} else {
-				trail_col = mix_color_oklab(rl.Color{164, 214, 246, 255}, rl.Color{104, 152, 216, 255}, wall_k)
+				trail_col = mix_color_oklab(rl.Color {164, 214, 246, 255}, rl.Color {104, 152, 216, 255}, wall_k)
 			}
 			base = mix_color_oklab(base, trail_col, trail_k)
 		}
@@ -597,10 +610,10 @@ build_mountain_mesh :: proc() {
 
 	// Reuse the exact baked mt_world.vh height grid so GPU triangles match physics 100%!
 	mt_bake_height_grid()
-	alloc := os.heap_allocator()
-	stride := MT_GRID_X + 1
-	vcount := stride * (MT_GRID_Z + 1)
-	vh := mt_world.vh
+	alloc     := os.heap_allocator()
+	stride    := MT_GRID_X + 1
+	vcount    := stride * (MT_GRID_Z + 1)
+	vh        := mt_world.vh
 	vn, err_n := memory.make_slice(rl.Vector3, vcount, alloc)
 	assert(err_n == .None)
 	defer memory.free_slice(vn, alloc)
@@ -608,24 +621,26 @@ build_mountain_mesh :: proc() {
 	assert(err_c == .None)
 	defer memory.free_slice(vc, alloc)
 
-	for iz in 0 ..= MT_GRID_Z {
+	for iz in 0..=MT_GRID_Z {
 		z := MT_MIN_Z + f32(iz) * dz
-		for ix in 0 ..= MT_GRID_X {
-			x := -MT_HALF_X + f32(ix) * dx
-			idx := iz * stride + ix
-			h := vh[idx]
-			n := mountain_surface_normal(x, z)
+
+		for ix in 0..=MT_GRID_X {
+			x      := -MT_HALF_X + f32(ix) * dx
+			idx    := iz * stride + ix
+			h      := vh[idx]
+			n      := mountain_surface_normal(x, z)
 			vn[idx] = v3(n.x, n.y, n.z)
 			vc[idx] = vert_color(x, z, h)
 		}
 	}
 
-	for iz in 0 ..< MT_GRID_Z {
+	for iz in 0..<MT_GRID_Z {
 		z0 := MT_MIN_Z + f32(iz) * dz
 		z1 := z0 + dz
-		for ix in 0 ..< MT_GRID_X {
-			x0 := -MT_HALF_X + f32(ix) * dx
-			x1 := x0 + dx
+
+		for ix in 0..<MT_GRID_X {
+			x0  := -MT_HALF_X + f32(ix) * dx
+			x1  := x0 + dx
 			i00 := iz * stride + ix
 			i10 := i00 + 1
 			i01 := i00 + stride
@@ -647,19 +662,19 @@ build_mountain_mesh :: proc() {
 // ---------------------------------------------------------------- Golden-Hour SSX Sunset Sky
 
 draw_mountain_sky :: proc() {
-	w := rl.GetScreenWidth()
+	w  := rl.GetScreenWidth()
 	hh := rl.GetScreenHeight()
-	f := v3_sub(game_camera.target, game_camera.position)
+	f  := v3_sub(game_camera.target, game_camera.position)
 	f.y = 0.0
 	if v3_len(f) < 1e-3 do f = v3(0, 0, 1)
-	f = v3_norm(f)
+	f   = v3_norm(f)
 	hy := rl.GetWorldToScreen(v3_add(game_camera.position, v3_scale(f, 5000.0)), game_camera).y
-	hy = clamp_f32(hy, f32(-hh), 2.0 * f32(hh))
+	hy  = clamp_f32(hy, f32(-hh), 2.0 * f32(hh))
 
-	zenith := rl.Color{28, 34, 88, 255}
-	mid := rl.Color{122, 74, 140, 255}
-	horizon := rl.Color{248, 152, 98, 255}
-	abyss := rl.Color{166, 134, 178, 255}
+	zenith  := rl.Color {28, 34, 88, 255}
+	mid     := rl.Color {122, 74, 140, 255}
+	horizon := rl.Color {248, 152, 98, 255}
+	abyss   := rl.Color {166, 134, 178, 255}
 
 	rl.DrawRectangle(0, 0, w, i32(hy) - hh, zenith)
 	rl.DrawRectangleGradientV(0, i32(hy) - hh, w, hh / 2, zenith, mid)
@@ -671,8 +686,8 @@ draw_mountain_sky :: proc() {
 	if v3_dot(sd, v3_norm(v3_sub(game_camera.target, game_camera.position))) > 0.15 {
 		c := rl.GetWorldToScreen(v3_add(game_camera.position, v3_scale(sd, 5000.0)), game_camera)
 		r := f32(hh) * 0.17
-		rl.DrawCircleGradient(c, r * 2.4, rl.Color{255, 198, 110, 145}, rl.Color{255, 110, 80, 0})
-		rl.DrawCircleV(c, r * 0.52, rl.Color{255, 240, 195, 255})
+		rl.DrawCircleGradient(c, r * 2.4, rl.Color {255, 198, 110, 145}, rl.Color {255, 110, 80, 0})
+		rl.DrawCircleV(c, r * 0.52, rl.Color {255, 240, 195, 255})
 	}
 }
 
@@ -681,37 +696,40 @@ draw_mountain_sky :: proc() {
 mountain_teleport :: proc(drop_idx: int) {
 	init_mountain_data()
 	idx := drop_idx % len(MT_DROP_POINTS)
-	dp := MT_DROP_POINTS[idx]
+	dp  := MT_DROP_POINTS[idx]
 	mt_rider.drop_idx = idx
-	s, c := math.sine_cosine(dp.heading)
-	gh, pitch := mountain_board_support(dp.x, dp.z, f32(s), f32(c))
-	mt_rider.pos = geometry.Vec3{dp.x, gh, dp.z}
+	s, c        := math.sine_cosine(dp.heading)
+	gh, pitch   := mountain_board_support(dp.x, dp.z, f32(s), f32(c))
+	mt_rider.pos = geometry.Vec3 {dp.x, gh, dp.z}
 	mt_rider.heading = dp.heading
-	n := mountain_surface_normal(dp.x, dp.z)
-	fwd_xz := geometry.Vec3{f32(s), 0.0, f32(c)}
+	n         := mountain_surface_normal(dp.x, dp.z)
+	fwd_xz    := geometry.Vec3 {f32(s), 0.0, f32(c)}
 	fwd_slope := geometry.vec3_normalize(geometry.vec3_sub(fwd_xz, geometry.vec3_scale(n, geometry.vec3_dot(fwd_xz, n))))
-	mt_rider.vel = geometry.vec3_scale(fwd_slope, 18.0)
-	mt_rider.pitch = pitch
-	mt_rider.slope_roll = 0.0
-	mt_rider.steer = 0.0
-	mt_rider.lean = 0.0
-	mt_rider.meter = 0.35
-	mt_rider.boosting = false
-	mt_rider.stance = Stance_Carve{}
-	mt_rider.combo_pts = 0
-	mt_rider.combo_mult = 1
+	mt_rider.vel         = geometry.vec3_scale(fwd_slope, 18.0)
+	mt_rider.pitch       = pitch
+	mt_rider.slope_roll  = 0.0
+	mt_rider.steer       = 0.0
+	mt_rider.lean        = 0.0
+	mt_rider.meter       = 0.35
+	mt_rider.boosting    = false
+	mt_rider.stance      = Stance_Carve {}
+	mt_rider.combo_pts   = 0
+	mt_rider.combo_mult  = 1
 	mt_rider.combo_timer = 0.0
-	mt_rider.ring_chain = 0
-	mt_rider.rail_cd = 0.0
-	mt_rider.p = Player{}
-	mt_rider.p.v = 18.0
+	mt_rider.ring_chain  = 0
+	mt_rider.rail_cd     = 0.0
+	mt_rider.p        = Player {}
+	mt_rider.p.v      = 18.0
 	mt_rider.p.crouch = 0.25
-	mt_cam_roll = 0.0
-	mt_cam_snap = true
+	mt_cam_roll       = 0.0
+	mt_cam_snap       = true
 	scarf_cloth_reset()
-	for i in 0 ..< mt_world.ring_count do mt_world.rings[i].used = false
-	for i in 0 ..< mt_world.pad_count do mt_world.pads[i].used = false
-	add_popup(dp.name, rl.Color{230, 240, 255, 255})
+
+	for i in 0..<mt_world.ring_count do mt_world.rings[i].used = false
+
+	for i in 0..<mt_world.pad_count do mt_world.pads[i].used = false
+
+	add_popup(dp.name, rl.Color {230, 240, 255, 255})
 }
 
 open_mountain_mode :: proc() {
@@ -731,7 +749,7 @@ open_mountain_mode :: proc() {
 }
 
 mt_add_combo :: proc(pts: u64, label: string, col: rl.Color) {
-	mt_rider.combo_pts = mt_rider.combo_pts +| pts
+	mt_rider.combo_pts  = mt_rider.combo_pts +| pts
 	mt_rider.combo_mult = mt_rider.combo_mult +| 1
 	if mt_rider.combo_mult > 16 do mt_rider.combo_mult = 16
 	mt_rider.combo_timer = 3.8
@@ -740,47 +758,50 @@ mt_add_combo :: proc(pts: u64, label: string, col: rl.Color) {
 
 mt_bank_combo :: proc() {
 	if mt_rider.combo_pts == 0 do return
-	gained := mt_rider.combo_pts *| mt_rider.combo_mult
+	gained        := mt_rider.combo_pts *| mt_rider.combo_mult
 	mt_rider.score = mt_rider.score +| gained
-	mt_rider.combo_pts = 0
-	mt_rider.combo_mult = 1
+	mt_rider.combo_pts   = 0
+	mt_rider.combo_mult  = 1
 	mt_rider.combo_timer = 0.0
 }
 
 // Finds nearest 3D sky-rail within capture distance using std:geometry Aabb3 broadphase.
 mt_find_rail :: proc "contextless" (pos: geometry.Vec3, max_dy: f32) -> (rail_idx: int, t: f32, rail_pt: geometry.Vec3, ok: bool) {
-	for i in 0 ..< mt_world.rail_count {
+	for i in 0..<mt_world.rail_count {
 		rail := &mt_world.rails[i]
 		if !geometry.aabb3_contains(rail.bounds, pos) do continue
-		ab := geometry.vec3_sub(rail.b, rail.a)
+		ab      := geometry.vec3_sub(rail.b, rail.a)
 		ab_len2 := geometry.vec3_dot(ab, ab)
 		if ab_len2 < 1e-4 do continue
-		ap := geometry.vec3_sub(pos, rail.a)
-		u := clamp_f32(geometry.vec3_dot(ap, ab) / ab_len2, 0.0, 1.0)
-		pt := geometry.vec3_add(rail.a, geometry.vec3_scale(ab, u))
+		ap   := geometry.vec3_sub(pos, rail.a)
+		u    := clamp_f32(geometry.vec3_dot(ap, ab) / ab_len2, 0.0, 1.0)
+		pt   := geometry.vec3_add(rail.a, geometry.vec3_scale(ab, u))
 		d_xz := math.sqrt((pos.x - pt.x) * (pos.x - pt.x) + (pos.z - pt.z) * (pos.z - pt.z))
-		d_y := fabs_f32(pos.y - pt.y)
+		d_y  := fabs_f32(pos.y - pt.y)
 		if d_xz < 2.8 && d_y < max_dy && u < 0.94 {
 			return i, u, pt, true
 		}
 	}
-	return -1, 0.0, geometry.Vec3{}, false
+
+	return -1, 0.0, geometry.Vec3 {}, false
 }
 
 predict_mountain_landing :: proc "contextless" (r: ^Mt_Rider) -> (slope_land: f32, ok: bool) {
 	pos := r.pos
 	vel := r.vel
-	dt := f32(1.0 / 60.0)
-	for _ in 0 ..< 420 {
+	dt  := f32(1.0 / 60.0)
+
+	for _ in 0..<420 {
 		vel.y -= GRAVITY * dt
-		pos = geometry.vec3_add(pos, geometry.vec3_scale(vel, dt))
-		gh := mountain_surface_height(pos.x, pos.z)
+		pos    = geometry.vec3_add(pos, geometry.vec3_scale(vel, dt))
+		gh    := mountain_surface_height(pos.x, pos.z)
 		if pos.y <= gh {
-			sh, ch := math.sine_cosine(r.heading)
+			sh, ch    := math.sine_cosine(r.heading)
 			_, p_land := mountain_board_support(pos.x, pos.z, f32(sh), f32(ch))
 			return -p_land, true
 		}
 	}
+
 	return 0.0, false
 }
 
@@ -790,12 +811,12 @@ step_mountain_rider :: proc(input: Input, dt: f32) {
 
 	if r.rail_cd > 0.0 do r.rail_cd = fmax_f32(0.0, r.rail_cd - dt)
 	target_steer := (f32(1.0) if input.right else f32(0.0)) - (f32(1.0) if input.left else f32(0.0))
-	r.steer += (target_steer - r.steer) * fmin_f32(1.0, dt * 18.0)
-	p.steer = r.steer
-	p.wobble = fmax_f32(0.0, p.wobble - dt * 1.2)
+	r.steer      += (target_steer - r.steer) * fmin_f32(1.0, dt * 18.0)
+	p.steer       = r.steer
+	p.wobble      = fmax_f32(0.0, p.wobble - dt * 1.2)
 	if !input.up do p.z_lock = false
 
-	boost_on := input.boost && r.meter > 0.0
+	boost_on  := input.boost && r.meter > 0.0
 	r.boosting = boost_on
 	if boost_on do r.meter = fmax_f32(0.0, r.meter - 0.38 * dt)
 
@@ -807,65 +828,65 @@ step_mountain_rider :: proc(input: Input, dt: f32) {
 	// Exhaustive tagged-union Ride_Stance state machine using unified Track-mode physics!
 	switch s in r.stance {
 	case Stance_Grind:
-		rail := &mt_world.rails[s.rail_index]
-		ab := geometry.vec3_sub(rail.b, rail.a)
+		rail     := &mt_world.rails[s.rail_index]
+		ab       := geometry.vec3_sub(rail.b, rail.a)
 		rail_len := geometry.vec3_length(ab)
-		dir := geometry.vec3_scale(ab, 1.0 / fmax_f32(rail_len, 0.01))
-		spd := fmax_f32(geometry.vec3_length(r.vel), 16.0)
-		spd = fmax_f32(14.0, spd + (-GRAVITY * dir.y + (PHYS_BOOST_ACCEL if boost_on else 2.5)) * dt)
-		new_t := s.rail_t + (spd * dt) / fmax_f32(rail_len, 1.0)
-		r.pos = geometry.vec3_add(rail.a, geometry.vec3_scale(ab, clamp_f32(new_t, 0.0, 1.0)))
-		r.vel = geometry.vec3_scale(dir, spd)
+		dir      := geometry.vec3_scale(ab, 1.0 / fmax_f32(rail_len, 0.01))
+		spd      := fmax_f32(geometry.vec3_length(r.vel), 16.0)
+		spd       = fmax_f32(14.0, spd + (-GRAVITY * dir.y + (PHYS_BOOST_ACCEL if boost_on else 2.5)) * dt)
+		new_t    := s.rail_t + (spd * dt) / fmax_f32(rail_len, 1.0)
+		r.pos     = geometry.vec3_add(rail.a, geometry.vec3_scale(ab, clamp_f32(new_t, 0.0, 1.0)))
+		r.vel     = geometry.vec3_scale(dir, spd)
 		r.heading = math.Turns(math.atan2(f64(dir.x), f64(dir.z)) / math.TAU)
-		r.pitch = math.asin(clamp_f32(dir.y, -0.85, 0.85))
+		r.pitch   = math.asin(clamp_f32(dir.y, -0.85, 0.85))
 		r.slope_roll = 0.0
-		is_ds := input.darkslide
+		is_ds       := input.darkslide
 		if is_ds && !s.darkslide {
-			mt_add_combo(300, "DARKSLIDE RAIL !", rl.Color{255, 110, 35, 255})
-			trigger_flash(rl.Color{255, 120, 40, 255}, 0.16)
+			mt_add_combo(300, "DARKSLIDE RAIL !", rl.Color {255, 110, 35, 255})
+			trigger_flash(rl.Color {255, 120, 40, 255}, 0.16)
 		}
-		r.meter = clamp_f32(r.meter + (0.48 if is_ds else 0.24) * dt, 0.0, 1.0)
-		r.combo_pts = r.combo_pts +| u64((360.0 if is_ds else 180.0) * dt)
+		r.meter       = clamp_f32(r.meter + (0.48 if is_ds else 0.24) * dt, 0.0, 1.0)
+		r.combo_pts   = r.combo_pts +| u64((360.0 if is_ds else 180.0) * dt)
 		r.combo_timer = 3.8
-		r.lean = r.steer * 0.25 + math.sin(p.anim_t * 8.0) * 0.12
-		p.air = false
-		p.drift = false
-		p.darkslide = is_ds
-		p.grinding = true
-		p.boosting = boost_on
+		r.lean        = r.steer * 0.25 + math.sin(p.anim_t * 8.0) * 0.12
+		p.air         = false
+		p.drift       = false
+		p.darkslide   = is_ds
+		p.grinding    = true
+		p.boosting    = boost_on
 		p.v = spd
 		if frand() < dt * 75.0 {
-			sc := rl.Color{255, 108, 30, 255} if is_ds else rl.Color{255, 232, 90, 255}
+			sc := rl.Color { 255, 108, 30, 255 } if is_ds else rl.Color { 255, 232, 90, 255 }
 			spawn_particle(v3(r.pos.x, r.pos.y + 0.05, r.pos.z), v3(frange(-4.5, 4.5), frange(1.8, 5.5), frange(-4.5, 4.5)), frange(0.18, 0.36), frange(0.09, 0.16), sc)
 		}
 		if input.up_pressed || new_t >= 1.0 {
 			r.vel = geometry.vec3_scale(dir, spd * (1.06 if is_ds else 1.03))
 			// Add standard ollie/pop to actual rail tangent vy (never zeroing downhill slope velocity!)
-			r.vel.y += PHYS_OLLIE_VY if input.up_pressed else 3.8
-			r.rail_cd = 0.45
-			p.air = true
-			p.air_time = 0.0
-			p.grinding = false
+			r.vel.y    += PHYS_OLLIE_VY if input.up_pressed else 3.8
+			r.rail_cd   = 0.45
+			p.air       = true
+			p.air_time  = 0.0
+			p.grinding  = false
 			p.darkslide = false
 			p.takeoff_pitch = r.pitch
-			p.squash_v -= 2.0
+			p.squash_v     -= 2.0
 			trick_reset_air(p)
-			r.stance = Stance_Air{air_time = 0.0, from_lip = true}
+			r.stance = Stance_Air {air_time = 0.0, from_lip = true}
 		} else {
-			r.stance = Stance_Grind{rail_index = s.rail_index, rail_t = new_t, balance = r.lean, darkslide = is_ds}
+			r.stance = Stance_Grind {rail_index = s.rail_index, rail_t = new_t, balance = r.lean, darkslide = is_ds}
 		}
 
 	case Stance_Air:
-		p.air = true
+		p.air       = true
 		p.air_time += dt
-		p.grinding = false
-		p.drift = false
+		p.grinding  = false
+		p.drift     = false
 		p.darkslide = false
-		p.tuck = false
-		p.boosting = boost_on
+		p.tuck      = false
+		p.boosting  = boost_on
 
 		real := p.air_time > 0.1
-		g := GRAVITY
+		g    := GRAVITY
 		if real {
 			z_up := input.up && !p.z_lock
 			if z_up || input.down do p.pitch_hold += dt
@@ -873,47 +894,48 @@ step_mountain_rider :: proc(input: Input, dt: f32) {
 			prate := PHYS_AIR_PITCH * fmin_f32(1.0, 0.37 + p.pitch_hold * 2.2)
 			if z_up {
 				r.pitch -= prate * dt
-				g *= PHYS_AIR_GRAV_UP
+				g       *= PHYS_AIR_GRAV_UP
 			}
 			if input.down {
 				r.pitch += prate * dt
-				g *= PHYS_AIR_GRAV_DOWN
+				g       *= PHYS_AIR_GRAV_DOWN
 			}
 			r.pitch = clamp_f32(r.pitch, -1.35, 1.35)
 		}
 
 		r.vel.y -= g * dt
-		hspd := math.sqrt(r.vel.x * r.vel.x + r.vel.z * r.vel.z)
-		drag := PHYS_DRAG_TUCK if input.down else PHYS_DRAG_NORMAL
-		h_new := fmax_f32(0.0, hspd - drag * hspd * hspd * dt * 0.6)
+		hspd    := math.sqrt(r.vel.x * r.vel.x + r.vel.z * r.vel.z)
+		drag    := PHYS_DRAG_TUCK if input.down else PHYS_DRAG_NORMAL
+		h_new   := fmax_f32(0.0, hspd - drag * hspd * hspd * dt * 0.6)
 		if boost_on do h_new += PHYS_BOOST_ACCEL * dt
 
-		turn_rad := r.steer * PHYS_AIR_TURN
+		turn_rad  := r.steer * PHYS_AIR_TURN
 		r.heading -= math.Turns((turn_rad * dt) / f32(math.TAU))
-		sh, ch := math.sine_cosine(r.heading)
-		r.vel.x = f32(sh) * h_new
-		r.vel.z = f32(ch) * h_new
+		sh, ch    := math.sine_cosine(r.heading)
+		r.vel.x    = f32(sh) * h_new
+		r.vel.z    = f32(ch) * h_new
 
-		r.pos = geometry.vec3_add(r.pos, geometry.vec3_scale(r.vel, dt))
+		r.pos   = geometry.vec3_add(r.pos, geometry.vec3_scale(r.vel, dt))
 		r.pos.x = clamp_f32(r.pos.x, -MT_HALF_X + 25.0, MT_HALF_X - 25.0)
 		r.pos.z = clamp_f32(r.pos.z, MT_MIN_Z + 10.0, MT_MAX_Z - 20.0)
-		p.v = geometry.vec3_length(r.vel)
+		p.v     = geometry.vec3_length(r.vel)
 		r.slope_roll += (0.0 - r.slope_roll) * fmin_f32(1.0, dt * 6.0)
-		r.lean += (0.0 - r.lean) * fmin_f32(1.0, dt * 6.0)
+		r.lean       += (0.0 - r.lean) * fmin_f32(1.0, dt * 6.0)
 
 		// Aerial Boost Rings
-		for i in 0 ..< mt_world.ring_count {
+		for i in 0..<mt_world.ring_count {
 			rg := &mt_world.rings[i]
 			if rg.used do continue
 			if geometry.vec3_distance(r.pos, rg.pos) < rg.radius + 2.2 {
-				rg.used = true
+				rg.used       = true
 				r.ring_chain += 1
-				r.meter = clamp_f32(r.meter + 0.35, 0.0, 1.0)
-				label := frame_format("ANNEAU x{} +BOOST !", r.ring_chain)
-				mt_add_combo(u64(350 * r.ring_chain), label, rl.Color{255, 224, 64, 255})
-				trigger_flash(rl.Color{255, 215, 72, 255}, 0.16)
-				for _ in 0 ..< 22 {
-					spawn_particle(v3(rg.pos.x, rg.pos.y, rg.pos.z), v3(frange(-8, 8), frange(-3, 8), frange(-8, 8)), frange(0.28, 0.56), frange(0.14, 0.24), rl.Color{255, 224, 64, 255})
+				r.meter       = clamp_f32(r.meter + 0.35, 0.0, 1.0)
+				label        := frame_format("ANNEAU x{} +BOOST !", r.ring_chain)
+				mt_add_combo(u64(350 * r.ring_chain), label, rl.Color {255, 224, 64, 255})
+				trigger_flash(rl.Color {255, 215, 72, 255}, 0.16)
+
+				for _ in 0..<22 {
+					spawn_particle(v3(rg.pos.x, rg.pos.y, rg.pos.z), v3(frange(-8, 8), frange(-3, 8), frange(-8, 8)), frange(0.28, 0.56), frange(0.14, 0.24), rl.Color {255, 224, 64, 255})
 				}
 			}
 		}
@@ -921,12 +943,12 @@ step_mountain_rider :: proc(input: Input, dt: f32) {
 		// Mid-air 3D Sky-Rail capture
 		if r.rail_cd <= 0.0 && r.vel.y <= 5.0 && p.air_time > 0.04 {
 			if ridx, rt, rpt, hit := mt_find_rail(r.pos, 2.8); hit {
-				r.pos = rpt
-				p.air = false
-				p.grinding = true
+				r.pos       = rpt
+				p.air       = false
+				p.grinding  = true
 				p.squash_v += 2.0
-				mt_add_combo(400 if input.darkslide else 250, "DARKSLIDE RAIL !" if input.darkslide else "GRIND !", rl.Color{255, 175, 45, 255})
-				r.stance = Stance_Grind{rail_index = ridx, rail_t = rt, balance = 0.0, darkslide = input.darkslide}
+				mt_add_combo(400 if input.darkslide else 250, "DARKSLIDE RAIL !" if input.darkslide else "GRIND !", rl.Color { 255, 175, 45, 255 })
+				r.stance = Stance_Grind {rail_index = ridx, rail_t = rt, balance = 0.0, darkslide = input.darkslide}
 				update_tricks(p, input, dt)
 				animate_player(p, dt)
 				return
@@ -935,145 +957,147 @@ step_mountain_rider :: proc(input: Input, dt: f32) {
 
 		// Exact barycentric mesh-triangle terrain landing (zero ground clipping!)
 		gh, surf_pitch := mountain_board_support(r.pos.x, r.pos.z, f32(sh), f32(ch))
-		re_stick := input.down && p.air_time < 0.1 && r.pos.y - gh < 0.3
+		re_stick       := input.down && p.air_time < 0.1 && r.pos.y - gh < 0.3
 		if r.pos.y <= gh || re_stick {
-			r.pos.y = gh
-			n := mountain_surface_normal(r.pos.x, r.pos.z)
-			fwd_xz := geometry.Vec3{f32(sh), 0.0, f32(ch)}
+			r.pos.y    = gh
+			n         := mountain_surface_normal(r.pos.x, r.pos.z)
+			fwd_xz    := geometry.Vec3 {f32(sh), 0.0, f32(ch)}
 			fwd_slope := geometry.vec3_normalize(geometry.vec3_sub(fwd_xz, geometry.vec3_scale(n, geometry.vec3_dot(fwd_xz, n))))
-			v_along := fmax_f32(3.0, geometry.vec3_dot(r.vel, fwd_slope))
-			impact := fmax_f32(0.0, -geometry.vec3_dot(r.vel, n))
+			v_along   := fmax_f32(3.0, geometry.vec3_dot(r.vel, fwd_slope))
+			impact    := fmax_f32(0.0, -geometry.vec3_dot(r.vel, n))
 			p.squash_v += clamp_f32(impact * 0.08, 0.0, 3.0)
 
 			// Same landing quality & mid-trick evaluation as Track mode (player.fm)!
 			slope_land := -surf_pitch
-			mid_trick := p.trick_active || p.trick_q_count > 0
-			combo := combo_score(p)
+			mid_trick  := p.trick_active || p.trick_q_count > 0
+			combo      := combo_score(p)
 			cn_buf: [160]u8
 			cname := combo_name(p, cn_buf[:])
 			if mid_trick {
 				v_along *= 0.5
 				p.wobble = 1.0
-				r.meter = fmax_f32(0.0, r.meter - 0.2)
-				add_popup("CHUTE ! -50%", rl.Color{255, 60, 60, 255})
+				r.meter  = fmax_f32(0.0, r.meter - 0.2)
+				add_popup("CHUTE ! -50%", rl.Color {255, 60, 60, 255})
 				trigger_flash(rl.RED, 0.35)
 				screen_shake += 2.0
-				p.spin_base = round_f32(p.spin_vis / 180.0) * 180.0
-				p.spin_vis = p.spin_base
+				p.spin_base   = round_f32(p.spin_vis / 180.0) * 180.0
+				p.spin_vis    = p.spin_base
 			} else if p.grab_now != 0 && combo > 0.0 {
 				v_along *= 0.75
 				p.wobble = 0.7
-				add_popup("GRAB PAS LACHE ! -25%", rl.Color{255, 110, 60, 255})
+				add_popup("GRAB PAS LACHE ! -25%", rl.Color {255, 110, 60, 255})
 				trigger_flash(rl.RED, 0.25)
 				screen_shake += 1.2
 			} else if p.air_time > 0.35 || combo > 0.0 {
 				err := landing_error(r.pitch, 0.0, slope_land)
 				if combo > 0.0 {
 					if err < LAND_GOOD {
-						bonus := combo_bonus(combo)
+						bonus   := combo_bonus(combo)
 						v_along *= 1.0 + bonus
-						r.meter = clamp_f32(r.meter + fmin_f32(0.45, combo / 3000.0), 0.0, 1.0)
-						mt_add_combo(u64(combo), cname if len(cname) > 0 else "COMBO !", rl.Color{255, 140, 255, 255})
+						r.meter  = clamp_f32(r.meter + fmin_f32(0.45, combo / 3000.0), 0.0, 1.0)
+						mt_add_combo(u64(combo), cname if len(cname) > 0 else "COMBO !", rl.Color { 255, 140, 255, 255 })
 					} else {
-						add_popup("COMBO PERDU", rl.Color{255, 90, 90, 255})
+						add_popup("COMBO PERDU", rl.Color {255, 90, 90, 255})
 					}
 				}
-				rot := fabs_f32(surf_pitch - p.takeoff_pitch) / DEG_TO_RAD
+				rot    := fabs_f32(surf_pitch - p.takeoff_pitch) / DEG_TO_RAD
 				worthy := p.air_time > 0.9 || rot > 8.0
 				if err < LAND_GOOD && !worthy {
 					// Trivial clean landing
 				} else if err < LAND_PERFECT {
 					v_along *= 1.10
-					r.meter = clamp_f32(r.meter + 0.25, 0.0, 1.0)
-					add_popup("PARFAIT ! +10%", rl.Color{80, 255, 120, 255})
-					trigger_flash(rl.Color{80, 255, 120, 255}, 0.20)
+					r.meter  = clamp_f32(r.meter + 0.25, 0.0, 1.0)
+					add_popup("PARFAIT ! +10%", rl.Color {80, 255, 120, 255})
+					trigger_flash(rl.Color {80, 255, 120, 255}, 0.20)
 					screen_shake += 0.35
 				} else if err < LAND_GOOD {
 					r.meter = clamp_f32(r.meter + 0.10, 0.0, 1.0)
-					add_popup("BIEN", rl.Color{200, 255, 120, 255})
+					add_popup("BIEN", rl.Color {200, 255, 120, 255})
 					screen_shake += 0.4
 				} else if err < LAND_MEH {
 					v_along *= 0.90
 					p.wobble = 0.4
-					add_popup("MOYEN -10%", rl.Color{255, 200, 60, 255})
+					add_popup("MOYEN -10%", rl.Color {255, 200, 60, 255})
 					screen_shake += 0.8
 				} else {
 					v_along *= 0.50
 					p.wobble = 1.0
-					add_popup("RATE ! -50%", rl.Color{255, 60, 60, 255})
+					add_popup("RATE ! -50%", rl.Color {255, 60, 60, 255})
 					trigger_flash(rl.RED, 0.30)
 					screen_shake += 1.6
 				}
 			}
 
-			r.vel = geometry.vec3_scale(fwd_slope, v_along)
-			r.pitch = surf_pitch
+			r.vel        = geometry.vec3_scale(fwd_slope, v_along)
+			r.pitch      = surf_pitch
 			r.ring_chain = 0
-			p.v = v_along
+			p.v   = v_along
 			p.air = false
 			trick_reset_air(p)
-			for _ in 0 ..< 18 {
-				spawn_particle(v3(r.pos.x, r.pos.y + 0.10, r.pos.z), v3(frange(-5, 5), frange(1.5, 5.2), frange(-5, 5)), frange(0.24, 0.48), frange(0.10, 0.20), rl.Color{245, 250, 255, 255})
+
+			for _ in 0..<18 {
+				spawn_particle(v3(r.pos.x, r.pos.y + 0.10, r.pos.z), v3(frange(-5, 5), frange(1.5, 5.2), frange(-5, 5)), frange(0.24, 0.48), frange(0.10, 0.20), rl.Color {245, 250, 255, 255})
 			}
+
 			if input.darkslide {
-				r.stance = Stance_Darkslide{balance = 0.0, hold_t = 0.0}
+				r.stance = Stance_Darkslide {balance = 0.0, hold_t = 0.0}
 			} else if input.drift {
-				r.stance = Stance_Powerslide{dir = 1.0 if r.steer >= 0.0 else -1.0, hold_t = 0.0}
+				r.stance = Stance_Powerslide { dir = 1.0 if r.steer >= 0.0 else -1.0, hold_t = 0.0 }
 			} else {
-				r.stance = Stance_Carve{drift = false, tuck = input.down}
+				r.stance = Stance_Carve {drift = false, tuck = input.down}
 			}
 		} else {
-			r.stance = Stance_Air{air_time = p.air_time, from_lip = s.from_lip}
+			r.stance = Stance_Air {air_time = p.air_time, from_lip = s.from_lip}
 		}
 
 	case Stance_Carve, Stance_Powerslide, Stance_Darkslide:
-		is_ds := input.darkslide
-		is_ps := input.drift && !is_ds
-		p.air = false
-		p.grinding = false
+		is_ds      := input.darkslide
+		is_ps      := input.drift && !is_ds
+		p.air       = false
+		p.grinding  = false
 		p.darkslide = is_ds
-		p.drift = is_ps
-		p.tuck = input.down && !is_ds && !is_ps
-		p.boosting = boost_on
+		p.drift     = is_ps
+		p.tuck      = input.down && !is_ds && !is_ps
+		p.boosting  = boost_on
 
-		spd := fmax_f32(geometry.vec3_length(r.vel), 3.0)
-		sp01 := clamp_f32(spd / 100.0, 0.0, 1.0)
+		spd      := fmax_f32(geometry.vec3_length(r.vel), 3.0)
+		sp01     := clamp_f32(spd / 100.0, 0.0, 1.0)
 		max_turn := lerp_f32(PHYS_TURN_LOW, PHYS_TURN_HIGH, sp01)
 		if p.tuck do max_turn *= PHYS_TUCK_TURN
 		if is_ps do max_turn *= PHYS_DRIFT_TURN
 		if is_ds do max_turn *= PHYS_DARK_TURN
-		max_turn *= 1.0 - 0.6 * p.wobble
-		turn := r.steer * max_turn
+		max_turn  *= 1.0 - 0.6 * p.wobble
+		turn      := r.steer * max_turn
 		r.heading -= math.Turns((turn * dt) / f32(math.TAU))
 
-		n := mountain_surface_normal(r.pos.x, r.pos.z)
-		sh, ch := math.sine_cosine(r.heading)
-		fwd_xz := geometry.Vec3{f32(sh), 0.0, f32(ch)}
-		right_xz := geometry.Vec3{f32(ch), 0.0, -f32(sh)}
+		n         := mountain_surface_normal(r.pos.x, r.pos.z)
+		sh, ch    := math.sine_cosine(r.heading)
+		fwd_xz    := geometry.Vec3 {f32(sh), 0.0, f32(ch)}
+		right_xz  := geometry.Vec3 {f32(ch), 0.0, -f32(sh)}
 		fwd_slope := geometry.vec3_normalize(geometry.vec3_sub(fwd_xz, geometry.vec3_scale(n, geometry.vec3_dot(fwd_xz, n))))
 		// Gentle natural downhill gravity fall-line pull on steep halfpipe walls
 		lat_slope := geometry.vec3_dot(right_xz, n)
 		r.heading += math.Turns((lat_slope * 0.42 * dt) / f32(math.TAU))
-		sh, ch = math.sine_cosine(r.heading)
-		fwd_xz = geometry.Vec3{f32(sh), 0.0, f32(ch)}
-		right_xz = geometry.Vec3{f32(ch), 0.0, -f32(sh)}
-		fwd_slope = geometry.vec3_normalize(geometry.vec3_sub(fwd_xz, geometry.vec3_scale(n, geometry.vec3_dot(fwd_xz, n))))
+		sh, ch     = math.sine_cosine(r.heading)
+		fwd_xz     = geometry.Vec3 {f32(sh), 0.0, f32(ch)}
+		right_xz   = geometry.Vec3 {f32(ch), 0.0, -f32(sh)}
+		fwd_slope  = geometry.vec3_normalize(geometry.vec3_sub(fwd_xz, geometry.vec3_scale(n, geometry.vec3_dot(fwd_xz, n))))
 
 		// Exact Track-mode acceleration equation (gravity along slope - drag - friction - turn scrub + boost)!
 		drag := PHYS_DRAG_TUCK if p.tuck else PHYS_DRAG_NORMAL
-		acc := -GRAVITY * fwd_slope.y - drag * spd * spd - PHYS_BASE_FRICTION - fabs_f32(turn) * spd * PHYS_TURN_SCRUB
+		acc  := -GRAVITY * fwd_slope.y - drag * spd * spd - PHYS_BASE_FRICTION - fabs_f32(turn) * spd * PHYS_TURN_SCRUB
 		if is_ps do acc -= spd * PHYS_DRIFT_BRAKE
 		if boost_on do acc += PHYS_BOOST_ACCEL
-		spd = fmax_f32(3.0, spd + acc * dt)
+		spd   = fmax_f32(3.0, spd + acc * dt)
 		r.vel = geometry.vec3_scale(fwd_slope, spd)
-		p.v = spd
+		p.v   = spd
 
 		if is_ps {
 			if _, was_ps := r.stance.(Stance_Powerslide); !was_ps {
-				mt_add_combo(150, "POWERSLIDE !", rl.Color{110, 235, 255, 255})
+				mt_add_combo(150, "POWERSLIDE !", rl.Color {110, 235, 255, 255})
 			}
 			if !boost_on do r.meter = clamp_f32(r.meter + 0.34 * clamp_f32(spd / 55.0, 0.25, 1.3) * dt, 0.0, 1.0)
-			r.combo_pts = r.combo_pts +| u64(160.0 * dt)
+			r.combo_pts   = r.combo_pts +| u64(160.0 * dt)
 			r.combo_timer = 3.5
 			if frand() < dt * 85.0 {
 				side_v := -p.powerslide_dir
@@ -1082,58 +1106,58 @@ step_mountain_rider :: proc(input: Input, dt: f32) {
 					frange(2.0, 6.0),
 					right_xz.z * side_v * frange(3.5, 9.5) - fwd_xz.z * frange(1.5, 4.5),
 				)
-				spawn_particle(v3(r.pos.x, r.pos.y + 0.12, r.pos.z), sp_vel, frange(0.24, 0.48), frange(0.14, 0.28), rl.Color{242, 248, 255, 255})
+				spawn_particle(v3(r.pos.x, r.pos.y + 0.12, r.pos.z), sp_vel, frange(0.24, 0.48), frange(0.14, 0.28), rl.Color {242, 248, 255, 255})
 			}
 		} else if is_ds {
 			if _, was_ds := r.stance.(Stance_Darkslide); !was_ds {
-				mt_add_combo(150, "DARKSLIDE !", rl.Color{255, 118, 36, 255})
+				mt_add_combo(150, "DARKSLIDE !", rl.Color {255, 118, 36, 255})
 			}
 			if !boost_on do r.meter = clamp_f32(r.meter + 0.34 * clamp_f32(spd / 55.0, 0.25, 1.3) * dt, 0.0, 1.0)
-			r.combo_pts = r.combo_pts +| u64(150.0 * dt)
+			r.combo_pts   = r.combo_pts +| u64(150.0 * dt)
 			r.combo_timer = 3.5
 			if frand() < dt * 50.0 {
-				sc := rl.Color{255, 200, 60, 255} if frand() < 0.5 else rl.Color{255, 100, 32, 255}
+				sc := rl.Color { 255, 200, 60, 255 } if frand() < 0.5 else rl.Color { 255, 100, 32, 255 }
 				spawn_particle(v3(r.pos.x, r.pos.y + 0.08, r.pos.z), v3(frange(-3.0, 3.0), frange(1.5, 4.5), frange(-3.0, 3.0)), frange(0.16, 0.32), frange(0.08, 0.15), sc)
 			}
 		}
 
 		// Boost pads
-		for i in 0 ..< mt_world.pad_count {
+		for i in 0..<mt_world.pad_count {
 			pad := &mt_world.pads[i]
 			if pad.used do continue
 			if fabs_f32(r.pos.x - pad.x) < 4.0 && fabs_f32(r.pos.z - pad.z) < 4.5 {
 				pad.used = true
-				spd += 14.0
-				r.vel = geometry.vec3_scale(fwd_slope, spd)
-				r.meter = clamp_f32(r.meter + 0.22, 0.0, 1.0)
-				add_popup("BOOST +50", rl.Color{0, 220, 255, 255})
-				trigger_flash(rl.Color{0, 210, 255, 255}, 0.14)
+				spd     += 14.0
+				r.vel    = geometry.vec3_scale(fwd_slope, spd)
+				r.meter  = clamp_f32(r.meter + 0.22, 0.0, 1.0)
+				add_popup("BOOST +50", rl.Color {0, 220, 255, 255})
+				trigger_flash(rl.Color {0, 210, 255, 255}, 0.14)
 			}
 		}
 
 		// Move along exact mesh surface triangles!
-		prev_y := r.pos.y
-		vy_prev := r.vel.y
-		r.pos.x = clamp_f32(r.pos.x + r.vel.x * dt, -MT_HALF_X + 25.0, MT_HALF_X - 25.0)
-		r.pos.z = clamp_f32(r.pos.z + r.vel.z * dt, MT_MIN_Z + 10.0, MT_MAX_Z - 20.0)
+		prev_y         := r.pos.y
+		vy_prev        := r.vel.y
+		r.pos.x         = clamp_f32(r.pos.x + r.vel.x * dt, -MT_HALF_X + 25.0, MT_HALF_X - 25.0)
+		r.pos.z         = clamp_f32(r.pos.z + r.vel.z * dt, MT_MIN_Z + 10.0, MT_MAX_Z - 20.0)
 		gh, surf_pitch := mountain_board_support(r.pos.x, r.pos.z, f32(sh), f32(ch))
-		n_new := mountain_surface_normal(r.pos.x, r.pos.z)
-		want_bank := clamp_f32(-math.asin(clamp_f32(geometry.vec3_dot(right_xz, n_new), -0.78, 0.78)), -0.52, 0.52)
-		r.pitch += (surf_pitch - r.pitch) * fmin_f32(1.0, dt * 18.0)
+		n_new        := mountain_surface_normal(r.pos.x, r.pos.z)
+		want_bank    := clamp_f32(-math.asin(clamp_f32(geometry.vec3_dot(right_xz, n_new), -0.78, 0.78)), -0.52, 0.52)
+		r.pitch      += (surf_pitch - r.pitch) * fmin_f32(1.0, dt * 18.0)
 		r.slope_roll += (want_bank - r.slope_roll) * fmin_f32(1.0, dt * 14.0)
-		lean_target := r.steer * (0.25 + 0.35 * sp01) * (f32(1.35) if is_ps else f32(1.0))
-		r.lean += (lean_target - r.lean) * fmin_f32(1.0, dt * 10.0)
+		lean_target  := r.steer * (0.25 + 0.35 * sp01) * (f32(1.35) if is_ps else f32(1.0))
+		r.lean       += (lean_target - r.lean) * fmin_f32(1.0, dt * 10.0)
 
 		// Ride-On Sky-Rail capture
 		if r.rail_cd <= 0.0 {
-			if ridx, rt, rpt, hit := mt_find_rail(geometry.Vec3{r.pos.x, gh + 0.5, r.pos.z}, 1.85); hit && rt < 0.35 {
-				r.pos = rpt
-				p.air = false
-				p.drift = false
-				p.grinding = true
+			if ridx, rt, rpt, hit := mt_find_rail(geometry.Vec3 { r.pos.x, gh + 0.5, r.pos.z }, 1.85); hit && rt < 0.35 {
+				r.pos       = rpt
+				p.air       = false
+				p.drift     = false
+				p.grinding  = true
 				p.squash_v += 1.6
-				mt_add_combo(400 if is_ds else 250, "DARKSLIDE RAIL !" if is_ds else "GRIND !", rl.Color{255, 175, 45, 255})
-				r.stance = Stance_Grind{rail_index = ridx, rail_t = rt, balance = 0.0, darkslide = is_ds}
+				mt_add_combo(400 if is_ds else 250, "DARKSLIDE RAIL !" if is_ds else "GRIND !", rl.Color { 255, 175, 45, 255 })
+				r.stance = Stance_Grind {rail_index = ridx, rail_t = rt, balance = 0.0, darkslide = is_ds}
 				update_tricks(p, input, dt)
 				animate_player(p, dt)
 				return
@@ -1143,14 +1167,15 @@ step_mountain_rider :: proc(input: Input, dt: f32) {
 		// Natural takeoff: Ollie (Space, exact Track-mode +7.5 m/s over slope vy_prev!),
 		// OR natural ballistic takeoff off ramp lip / convex crest when not tucking (S)!
 		stick := input.down
-		yb := prev_y + vy_prev * dt - 0.5 * GRAVITY * dt * dt
+		yb    := prev_y + vy_prev * dt - 0.5 * GRAVITY * dt * dt
 		// Check if crossing a kicker lip for natural lip boost (no artificial velocity zeroing!)
 		lip_pop := f32(0.0)
-		on_lip := false
-		for i in 0 ..< mt_world.ramp_count {
+		on_lip  := false
+
+		for i in 0..<mt_world.ramp_count {
 			rmp := mt_world.ramps[i]
 			if fabs_f32(r.pos.x - rmp.x) < rmp.width * 0.52 && r.pos.z >= rmp.z + rmp.length - 1.5 && r.pos.z <= rmp.z + rmp.length + 1.8 {
-				on_lip = true
+				on_lip  = true
 				lip_pop = rmp.pop
 				break
 			}
@@ -1158,44 +1183,44 @@ step_mountain_rider :: proc(input: Input, dt: f32) {
 
 		if input.up_pressed && !stick {
 			// Exact same ollie physics as Track mode (player.fm): adds +7.5 m/s to actual slope vy_prev!
-			r.vel.y = vy_prev + PHYS_OLLIE_VY + (lip_pop * 0.5 if on_lip else 0.0)
-			r.pos.y = fmax_f32(gh + 0.04, prev_y + r.vel.y * dt)
-			p.air = true
+			r.vel.y    = vy_prev + PHYS_OLLIE_VY + (lip_pop * 0.5 if on_lip else 0.0)
+			r.pos.y    = fmax_f32(gh + 0.04, prev_y + r.vel.y * dt)
+			p.air      = true
 			p.air_time = 0.0
-			p.drift = false
-			p.z_lock = true
+			p.drift    = false
+			p.z_lock   = true
 			p.takeoff_pitch = r.pitch
-			p.squash_v -= 2.0
+			p.squash_v     -= 2.0
 			trick_reset_air(p)
-			r.stance = Stance_Air{air_time = 0.0, from_lip = on_lip}
+			r.stance = Stance_Air {air_time = 0.0, from_lip = on_lip}
 		} else if on_lip && !stick && spd > 18.0 {
 			// Natural ramp lip launch preserving real momentum + modest sculpted lip kick!
-			r.vel.y = vy_prev + lip_pop
-			r.pos.y = fmax_f32(gh + 0.05, prev_y + r.vel.y * dt)
+			r.vel.y      = vy_prev + lip_pop
+			r.pos.y      = fmax_f32(gh + 0.05, prev_y + r.vel.y * dt)
 			r.ring_chain = 0
-			p.air = true
-			p.air_time = 0.0
-			p.drift = false
+			p.air        = true
+			p.air_time   = 0.0
+			p.drift      = false
 			p.takeoff_pitch = r.pitch
-			p.squash_v -= 2.2
+			p.squash_v     -= 2.2
 			trick_reset_air(p)
-			r.stance = Stance_Air{air_time = 0.0, from_lip = true}
+			r.stance = Stance_Air {air_time = 0.0, from_lip = true}
 		} else if yb > gh + 0.04 && !stick {
 			// Natural ballistic drop-off over cliff shelf or sharp roller crest
-			r.vel.y = vy_prev - GRAVITY * dt
-			r.pos.y = yb
-			p.air = true
+			r.vel.y    = vy_prev - GRAVITY * dt
+			r.pos.y    = yb
+			p.air      = true
 			p.air_time = 0.0
-			p.drift = false
+			p.drift    = false
 			p.takeoff_pitch = r.pitch
 			trick_reset_air(p)
-			r.stance = Stance_Air{air_time = 0.0, from_lip = false}
+			r.stance = Stance_Air {air_time = 0.0, from_lip = false}
 		} else {
 			// Locked 100% flush onto exact rendered snow triangle (zero ground clipping!)
 			r.pos.y = gh
-			if is_ds do r.stance = Stance_Darkslide{balance = r.lean, hold_t = dt}
-			else if is_ps do r.stance = Stance_Powerslide{dir = p.powerslide_dir, hold_t = dt}
-			else do r.stance = Stance_Carve{drift = false, tuck = p.tuck}
+			if is_ds do r.stance = Stance_Darkslide { balance = r.lean, hold_t = dt }
+			else if is_ps do r.stance = Stance_Powerslide { dir = p.powerslide_dir, hold_t = dt }
+			else do r.stance = Stance_Carve { drift = false, tuck = p.tuck }
 		}
 	}
 
@@ -1204,21 +1229,22 @@ step_mountain_rider :: proc(input: Input, dt: f32) {
 }
 
 update_mountain_mode :: proc(input: Input, dt: f32) {
-	if rl.IsKeyPressed(rl.KEY_ONE)   do mountain_teleport(0)
-	if rl.IsKeyPressed(rl.KEY_TWO)   do mountain_teleport(1)
+	if rl.IsKeyPressed(rl.KEY_ONE) do mountain_teleport(0)
+	if rl.IsKeyPressed(rl.KEY_TWO) do mountain_teleport(1)
 	if rl.IsKeyPressed(rl.KEY_THREE) do mountain_teleport(2)
-	if rl.IsKeyPressed(rl.KEY_FOUR)  do mountain_teleport(3)
-	if rl.IsKeyPressed(rl.KEY_R)     do mountain_teleport(mt_rider.drop_idx)
+	if rl.IsKeyPressed(rl.KEY_FOUR) do mountain_teleport(3)
+	if rl.IsKeyPressed(rl.KEY_R) do mountain_teleport(mt_rider.drop_idx)
 	if rl.IsKeyPressed(rl.KEY_ESCAPE) {
 		screen_state = .Menu
-		menu_time = 0.0
+		menu_time    = 0.0
 		return
 	}
 
 	nsub := int(math.ceiling(dt / (1.0 / 240.0)))
 	if nsub < 1 do nsub = 1
 	sd := dt / f32(nsub)
-	for k in 0 ..< nsub {
+
+	for k in 0..<nsub {
 		pin := input
 		if k > 0 { pin.up_pressed = false; pin.k_pressed = false; pin.l_pressed = false }
 		step_mountain_rider(pin, sd)
@@ -1226,36 +1252,38 @@ update_mountain_mode :: proc(input: Input, dt: f32) {
 
 	screen_shake = fmax_f32(0.0, screen_shake - dt * 4.0)
 	screen_flash = fmax_f32(0.0, screen_flash - dt * 1.5)
-	for i in 0 ..< MAX_POPUPS do popups[i].life -= dt
-	for i in 0 ..< MAX_PARTICLES {
+
+	for i in 0..<MAX_POPUPS do popups[i].life -= dt
+
+	for i in 0..<MAX_PARTICLES {
 		if particles[i].life <= 0.0 do continue
-		particles[i].life -= dt
+		particles[i].life  -= dt
 		particles[i].vel.y -= 13.0 * dt
-		particles[i].pos = v3_add(particles[i].pos, v3_scale(particles[i].vel, dt))
+		particles[i].pos    = v3_add(particles[i].pos, v3_scale(particles[i].vel, dt))
 	}
 
 	// Dynamic Close-In SSX Action Camera (shows off the sculpted rider & 10 fps stop-motion clearly!)
-	sh, ch := math.sine_cosine(mt_rider.heading)
-	fwd := v3(f32(sh), 0.0, f32(ch))
-	right := v3(f32(ch), 0.0, -f32(sh))
-	spd := geometry.vec3_length(mt_rider.vel)
-	pp := v3(mt_rider.pos.x, mt_rider.pos.y, mt_rider.pos.z)
+	sh, ch     := math.sine_cosine(mt_rider.heading)
+	fwd        := v3(f32(sh), 0.0, f32(ch))
+	right      := v3(f32(ch), 0.0, -f32(sh))
+	spd        := geometry.vec3_length(mt_rider.vel)
+	pp         := v3(mt_rider.pos.x, mt_rider.pos.y, mt_rider.pos.z)
 	_, on_rail := mt_rider.stance.(Stance_Grind)
-	_, is_ps := mt_rider.stance.(Stance_Powerslide)
-	cam_back := (f32(5.4) if on_rail else (f32(4.2) if is_ps else f32(4.6))) + spd * 0.015
-	cam_up := (f32(3.15) if on_rail else f32(2.35)) + spd * 0.008
+	_, is_ps   := mt_rider.stance.(Stance_Powerslide)
+	cam_back   := (f32(5.4) if on_rail else (f32(4.2) if is_ps else f32(4.6))) + spd * 0.015
+	cam_up     := (f32(3.15) if on_rail else f32(2.35)) + spd * 0.008
 	// Clean 3/4 side offset during rail grind (never clips into rail!) and powerslide!
-	side_off := f32(1.45) * mt_rider.p.powerslide_dir if is_ps else (f32(2.15) if on_rail else f32(0.0))
-	want_pos := v3_add(v3_add(v3_sub(pp, v3_scale(fwd, cam_back)), v3(0, cam_up, 0)), v3_scale(right, side_off))
-	want_tgt := v3_add(v3_add(pp, v3_scale(fwd, 11.5)), v3(0, 1.05, 0))
+	side_off  := f32(1.45) * mt_rider.p.powerslide_dir if is_ps else (f32(2.15) if on_rail else f32(0.0))
+	want_pos  := v3_add(v3_add(v3_sub(pp, v3_scale(fwd, cam_back)), v3(0, cam_up, 0)), v3_scale(right, side_off))
+	want_tgt  := v3_add(v3_add(pp, v3_scale(fwd, 11.5)), v3(0, 1.05, 0))
 	want_roll := clamp_f32(-mt_rider.steer * 0.09 + mt_rider.slope_roll * 0.16, -0.18, 0.18)
 	if mt_cam_snap {
-		mt_cam_pos = want_pos
-		mt_cam_tgt = want_tgt
+		mt_cam_pos  = want_pos
+		mt_cam_tgt  = want_tgt
 		mt_cam_roll = want_roll
 		mt_cam_snap = false
 	} else {
-		f := fmin_f32(1.0, dt * 10.0)
+		f         := fmin_f32(1.0, dt * 10.0)
 		mt_cam_pos = v3_lerp(mt_cam_pos, want_pos, f)
 		mt_cam_tgt = v3_lerp(mt_cam_tgt, want_tgt, fmin_f32(1.0, dt * 13.0))
 		mt_cam_roll += (want_roll - mt_cam_roll) * fmin_f32(1.0, dt * 7.0)
@@ -1263,7 +1291,7 @@ update_mountain_mode :: proc(input: Input, dt: f32) {
 	cam_gh := mountain_surface_height(mt_cam_pos.x, mt_cam_pos.z) + 1.6
 	if mt_cam_pos.y < cam_gh do mt_cam_pos.y = cam_gh
 	up_v := v3_norm(v3_add(v3(0, 1, 0), v3_scale(right, mt_cam_roll)))
-	game_camera = rl.Camera3D{
+	game_camera = rl.Camera3D {
 		position   = mt_cam_pos,
 		target     = mt_cam_tgt,
 		up         = up_v,
@@ -1281,14 +1309,15 @@ draw_mountain_world :: proc(t_raw: f32) {
 	sm_f := sm_frame(t_raw)
 
 	rl.rlDisableBackfaceCulling()
-	rl.DrawModel(mt_world.model, rl.Vector3{}, 1.0, rl.WHITE)
+	rl.DrawModel(mt_world.model, rl.Vector3 {}, 1.0, rl.WHITE)
 	rl.BeginShaderMode(fog_shader)
 
 	rp := v3(mt_rider.pos.x, mt_rider.pos.y, mt_rider.pos.z)
 
 	// 1. Ski-lift pylons & animated stop-motion red gondola cabins!
 	lift_x :: f32(-82.0)
-	for i in 0 ..< 11 {
+
+	for i in 0..<11 {
 		pz := 120.0 + f32(i) * 165.0
 		if fabs_f32(pz - rp.z) > 650.0 do continue
 		py := mountain_base_height(lift_x, pz)
@@ -1296,30 +1325,32 @@ draw_mountain_world :: proc(t_raw: f32) {
 		if i < 10 {
 			nz := pz + 165.0
 			ny := mountain_base_height(lift_x, nz)
+
 			for side in SIDES {
-				rl.DrawLine3D(v3(lift_x + side * 3.7, py + 17.4, pz), v3(lift_x + side * 3.7, ny + 17.4, nz), rl.Color{40, 44, 62, 255})
+				rl.DrawLine3D(v3(lift_x + side * 3.7, py + 17.4, pz), v3(lift_x + side * 3.7, ny + 17.4, nz), rl.Color {40, 44, 62, 255})
 			}
 		}
 	}
-	for c in 0 ..< 12 {
+
+	for c in 0..<12 {
 		frac := fmod_f32(f32(c) * (1.0 / 12.0) + t_sm * 0.015, 1.0)
 		side := f32(1.0) if (c % 2) == 0 else f32(-1.0)
-		cz := lerp_f32(120.0, 1770.0, frac if side > 0.0 else (1.0 - frac))
+		cz   := lerp_f32(120.0, 1770.0, frac if side > 0.0 else (1.0 - frac))
 		if fabs_f32(cz - rp.z) > 560.0 do continue
-		cy := mountain_base_height(lift_x, cz) + 12.6
+		cy   := mountain_base_height(lift_x, cz) + 12.6
 		sway := math.sin(t_sm * 4.2 + f32(c) * 1.3) * 0.11
 		draw_world_mesh(.Lift_Cabin, prop_matrix(v3(lift_x + side * 3.7, cy, cz), 0.0, 0.0, sway, v3(1.15, 1.15, 1.15)), rl.WHITE)
 	}
 
 	// 2. Sculpted props & SSX Arches
-	for i in 0 ..< mt_world.prop_count {
-		pr := &mt_world.props[i]
-		dx := pr.pos.x - rp.x
-		dz := pr.pos.z - rp.z
+	for i in 0..<mt_world.prop_count {
+		pr    := &mt_world.props[i]
+		dx    := pr.pos.x - rp.x
+		dz    := pr.pos.z - rp.z
 		max_d := f32(760.0) if (pr.kind == .FestivalArch || pr.kind == .RockArch) else f32(540.0)
 		if dx * dx + dz * dz > max_d * max_d do continue
-		yaw := f32(pr.yaw) * f32(math.TAU)
-		sc := pr.scale
+		yaw   := f32(pr.yaw) * f32(math.TAU)
+		sc    := pr.scale
 		phase := pr.pos.x * 0.07 + pr.pos.z * 0.11
 		switch pr.kind {
 		case .Pine:
@@ -1329,10 +1360,11 @@ draw_mountain_world :: proc(t_raw: f32) {
 			draw_world_mesh(.Rock, prop_matrix(pr.pos, yaw, 0.0, 0.0, v3(sc, sc, sc)), pr.color)
 		case .Snowman:
 			hop := fabs_f32(math.sin(t_sm * 5.6 + phase)) * 0.28 * sc
-			bp := v3(pr.pos.x, pr.pos.y + hop, pr.pos.z)
+			bp  := v3(pr.pos.x, pr.pos.y + hop, pr.pos.z)
 			draw_world_mesh(.Snowman_Body, prop_matrix(bp, yaw, 0.0, sm_jitter(sm_f + u32(i), 9) * 0.04, v3(sc, sc, sc)), rl.WHITE)
+
 			for side in SIDES {
-				wave := 0.35 + math.sin(t_sm * 7.5 + phase + side) * 0.65
+				wave  := 0.35 + math.sin(t_sm * 7.5 + phase + side) * 0.65
 				arm_p := v3_add(bp, rl.vector3_rotate_y(v3(side * 0.52 * sc, 2.25 * sc, 0.0), yaw))
 				draw_world_mesh(.Snowman_Arm, prop_matrix(arm_p, yaw + (0.0 if side > 0.0 else f32(math.PI)), 0.0, wave, v3(sc, sc, sc)), rl.WHITE)
 			}
@@ -1353,7 +1385,7 @@ draw_mountain_world :: proc(t_raw: f32) {
 	}
 
 	// 3. Thick Glowing SSX Sky-Rails with Approach Arrows & Steel Supports
-	for i in 0 ..< mt_world.rail_count {
+	for i in 0..<mt_world.rail_count {
 		rail := &mt_world.rails[i]
 		if fabs_f32(rail.a.z - rp.z) > 540.0 && fabs_f32(rail.b.z - rp.z) > 540.0 do continue
 		pa := v3(rail.a.x, rail.a.y, rail.a.z)
@@ -1363,16 +1395,17 @@ draw_mountain_world :: proc(t_raw: f32) {
 		// Pulsing entry chevron right in front of the rail so the approach line is unmistakable!
 		entry_y := mountain_surface_height(pa.x, pa.z - 4.0) + 0.3
 		draw_world_mesh(.Boost_Chevron, prop_matrix(v3(pa.x, entry_y, pa.z - 4.0), 0.0, 0.3, 0.0, v3(1.1, 1.1, 1.1)), rail.color)
-		for k in 0 ..= 4 {
-			u := f32(k) / 4.0
+
+		for k in 0..=4 {
+			u  := f32(k) / 4.0
 			pt := v3_lerp(pa, pb, u)
 			gy := mountain_surface_height(pt.x, pt.z)
-			rl.DrawCylinderEx(v3(pt.x, gy - 0.5, pt.z), pt, 0.15, 0.15, 6, rl.Color{54, 60, 82, 255})
+			rl.DrawCylinderEx(v3(pt.x, gy - 0.5, pt.z), pt, 0.15, 0.15, 6, rl.Color {54, 60, 82, 255})
 		}
 	}
 
 	// 4. Huge Spinning Ballistic Boost Hoops
-	for i in 0 ..< mt_world.ring_count {
+	for i in 0..<mt_world.ring_count {
 		rg := &mt_world.rings[i]
 		if rg.used || fabs_f32(rg.pos.z - rp.z) > 620.0 do continue
 		spin := t_sm * 2.8 + f32(i) * 0.75
@@ -1380,24 +1413,26 @@ draw_mountain_world :: proc(t_raw: f32) {
 	}
 
 	// 5. Boost Pads & Glowing Kicker Launch Stripes
-	for i in 0 ..< mt_world.pad_count {
+	for i in 0..<mt_world.pad_count {
 		pad := &mt_world.pads[i]
 		if fabs_f32(pad.z - rp.z) > 480.0 do continue
-		py := mountain_surface_height(pad.x, pad.z) + 0.18
-		col := rl.Color{130, 165, 195, 255} if pad.used else rl.Color{0, 225, 255, 255}
-		for c in 0 ..< 3 {
+		py  := mountain_surface_height(pad.x, pad.z) + 0.18
+		col := rl.Color { 130, 165, 195, 255 } if pad.used else rl.Color { 0, 225, 255, 255 }
+
+		for c in 0..<3 {
 			ph := 0.5 + 0.5 * math.sin(t_sm * 12.0 - f32(c) * 1.4)
 			draw_world_mesh(.Boost_Chevron, prop_matrix(v3(pad.x, py + 0.22 * ph, pad.z - 2.4 + f32(c) * 2.4), 0.0, 0.28, 0.0, v3(1.35, 1.35, 1.35)), col)
 		}
 	}
-	for i in 0 ..< mt_world.ramp_count {
+
+	for i in 0..<mt_world.ramp_count {
 		rmp := &mt_world.ramps[i]
 		if fabs_f32(rmp.z - rp.z) > 540.0 do continue
 		lz := rmp.z + rmp.length
 		ly := mountain_surface_height(rmp.x, lz) + 0.18
 		hw := rmp.width * 0.48
-		quad_3d(v3(rmp.x - hw, ly, lz - 2.0), v3(rmp.x + hw, ly, lz - 2.0), v3(rmp.x + hw, ly, lz), v3(rmp.x - hw, ly, lz), rl.Color{255, 118, 28, 255})
-		quad_3d(v3(rmp.x - hw, ly - 0.1, lz - 4.2), v3(rmp.x + hw, ly - 0.1, lz - 4.2), v3(rmp.x + hw, ly, lz - 2.2), v3(rmp.x - hw, ly, lz - 2.2), rl.Color{255, 212, 60, 255})
+		quad_3d(v3(rmp.x - hw, ly, lz - 2.0), v3(rmp.x + hw, ly, lz - 2.0), v3(rmp.x + hw, ly, lz), v3(rmp.x - hw, ly, lz), rl.Color {255, 118, 28, 255})
+		quad_3d(v3(rmp.x - hw, ly - 0.1, lz - 4.2), v3(rmp.x + hw, ly - 0.1, lz - 4.2), v3(rmp.x + hw, ly, lz - 2.2), v3(rmp.x - hw, ly, lz - 2.2), rl.Color {255, 212, 60, 255})
 	}
 
 	// 6. Shader-Powered Burst Particles (#soa glowing spark streaks & cel-ink snow puffs)
@@ -1405,101 +1440,106 @@ draw_mountain_world :: proc(t_raw: f32) {
 
 	// 7. Textured Sculpted Blender Rider — FIXED board pitch (+mt_rider.pitch) + terrain bank roll!
 	psi_rad := f32(mt_rider.heading) * f32(math.TAU)
-	tint := rl.Color{215, 245, 255, 255} if mt_rider.boosting else rl.WHITE
+	tint    := rl.Color { 215, 245, 255, 255 } if mt_rider.boosting else rl.WHITE
 	draw_rider(rp, psi_rad, mt_rider.pitch, mt_rider.slope_roll + mt_rider.lean, player_pose(&mt_rider.p), tint)
 	gh := mountain_surface_height(rp.x, rp.z)
 	if rp.y - gh > 0.2 {
 		sr := clamp_f32(0.95 - (rp.y - gh) * 0.015, 0.35, 0.95)
-		rl.DrawCylinder(v3(rp.x, gh + 0.06, rp.z), sr, sr, 0.02, 10, rl.Color{16, 18, 36, 95})
+		rl.DrawCylinder(v3(rp.x, gh + 0.06, rp.z), sr, sr, 0.02, 10, rl.Color {16, 18, 36, 95})
 	}
 
 	rl.EndShaderMode()
 }
 
 draw_mountain_hud :: proc() {
-	w, hh := rl.GetScreenWidth(), rl.GetScreenHeight()
-	spd := geometry.vec3_length(mt_rider.vel)
+	w, hh   := rl.GetScreenWidth(), rl.GetScreenHeight()
+	spd     := geometry.vec3_length(mt_rider.vel)
 	spd_kmh := int(spd * 3.6 + 0.5)
-	alt := int(fmax_f32(0.0, mt_rider.pos.y))
-	zone := mountain_zone_name(mt_rider.pos.x, mt_rider.pos.z)
+	alt     := int(fmax_f32(0.0, mt_rider.pos.y))
+	zone    := mountain_zone_name(mt_rider.pos.x, mt_rider.pos.z)
 
 	// Top-left: clean minimal text directly on screen (matching Track HUD — zero decorative panels!)
 	draw_text_shadow(zone, 24, 18, 22, rl.WHITE)
-	draw_text_shadow(frame_format("ALT {} m", alt), 24, 46, 18, rl.Color{225, 232, 245, 235})
-	draw_text_shadow(frame_format("SCORE {}", mt_rider.score), 24, 72, 24, rl.Color{255, 224, 96, 255})
+	draw_text_shadow(frame_format("ALT {} m", alt), 24, 46, 18, rl.Color {225, 232, 245, 235})
+	draw_text_shadow(frame_format("SCORE {}", mt_rider.score), 24, 72, 24, rl.Color {255, 224, 96, 255})
 	if mt_rider.combo_pts > 0 {
-		draw_text_shadow(frame_format("COMBO {} x{}", mt_rider.combo_pts, mt_rider.combo_mult), 24, 102, 20, rl.Color{255, 165, 90, 255})
+		draw_text_shadow(frame_format("COMBO {} x{}", mt_rider.combo_pts, mt_rider.combo_mult), 24, 102, 20, rl.Color {255, 165, 90, 255})
 	}
 
 	// Top-right: clean flat square mini-map (simple translucent dark scrim, no skew or neon borders)
 	mm_s: i32 = 160
-	mm_x := w - mm_s - 24
+	mm_x     := w - mm_s - 24
 	mm_y: i32 = 24
-	rl.DrawRectangle(mm_x - 6, mm_y - 6, mm_s + 12, mm_s + 28, rl.Color{0, 0, 0, 115})
+	rl.DrawRectangle(mm_x - 6, mm_y - 6, mm_s + 12, mm_s + 28, rl.Color {0, 0, 0, 115})
 	map_pt :: proc "contextless" (wx, wz: f32, mm_x, mm_y, mm_s: i32) -> (i32, i32) {
 		ux := (wx + MT_HALF_X) / (2.0 * MT_HALF_X)
 		uz := (wz - MT_MIN_Z) / (MT_MAX_Z - MT_MIN_Z)
 		return mm_x + i32(clamp_f32(ux, 0.0, 1.0) * f32(mm_s)), mm_y + i32(clamp_f32(uz, 0.0, 1.0) * f32(mm_s))
 	}
-	for step in 0 ..< 44 {
-		z0 := 40.0 + f32(step) * 44.0
-		z1 := z0 + 44.0
+
+	for step in 0..<44 {
+		z0       := 40.0 + f32(step) * 44.0
+		z1       := z0 + 44.0
 		px0, py0 := map_pt(mt_park_trail_x(z0), z0, mm_x, mm_y, mm_s)
 		px1, py1 := map_pt(mt_park_trail_x(z1), z1, mm_x, mm_y, mm_s)
-		rl.DrawLine(px0, py0, px1, py1, rl.Color{255, 168, 84, 220})
+		rl.DrawLine(px0, py0, px1, py1, rl.Color {255, 168, 84, 220})
 		wx0, wy0 := map_pt(mt_west_trail_x(z0), z0, mm_x, mm_y, mm_s)
 		wx1, wy1 := map_pt(mt_west_trail_x(z1), z1, mm_x, mm_y, mm_s)
-		rl.DrawLine(wx0, wy0, wx1, wy1, rl.Color{130, 200, 255, 200})
+		rl.DrawLine(wx0, wy0, wx1, wy1, rl.Color {130, 200, 255, 200})
 		ex0, ey0 := map_pt(mt_east_trail_x(z0), z0, mm_x, mm_y, mm_s)
 		ex1, ey1 := map_pt(mt_east_trail_x(z1), z1, mm_x, mm_y, mm_s)
-		rl.DrawLine(ex0, ey0, ex1, ey1, rl.Color{245, 110, 110, 200})
+		rl.DrawLine(ex0, ey0, ex1, ey1, rl.Color {245, 110, 110, 200})
 	}
-	for i in 0 ..< mt_world.rail_count {
+
+	for i in 0..<mt_world.rail_count {
 		rx, ry := map_pt(mt_world.rails[i].a.x, mt_world.rails[i].a.z, mm_x, mm_y, mm_s)
-		rl.DrawCircle(rx, ry, 2.2, rl.Color{255, 224, 96, 220})
+		rl.DrawCircle(rx, ry, 2.2, rl.Color {255, 224, 96, 220})
 	}
+
 	plx, ply := map_pt(mt_rider.pos.x, mt_rider.pos.z, mm_x, mm_y, mm_s)
-	sh, ch := math.sine_cosine(mt_rider.heading)
+	sh, ch   := math.sine_cosine(mt_rider.heading)
 	rl.DrawCircle(plx, ply, 4.5, rl.WHITE)
 	rl.DrawLine(plx, ply, plx + i32(f32(sh) * 11.0), ply + i32(f32(ch) * 11.0), rl.WHITE)
-	draw_text_center("MONT VITESSE", mm_x + mm_s / 2, mm_y + mm_s + 4, 14, rl.Color{225, 232, 245, 225})
+	draw_text_center("MONT VITESSE", mm_x + mm_s / 2, mm_y + mm_s + 4, 14, rl.Color {225, 232, 245, 225})
 
 	// Bottom-left: clean speedometer + flat boost bar matching Track HUD (hud.fm)
 	stance_label := ""
-	stance_col := rl.WHITE
+	stance_col   := rl.WHITE
 	switch s in mt_rider.stance {
 	case Stance_Carve:
-		if s.tuck { stance_label = "AERO + COLLE"; stance_col = rl.Color{150, 255, 150, 255} }
+		if s.tuck { stance_label = "AERO + COLLE"; stance_col = rl.Color { 150, 255, 150, 255 } }
 	case Stance_Air:
 		stance_label = "EN L'AIR"
-		stance_col = rl.Color{230, 220, 255, 255}
+		stance_col   = rl.Color {230, 220, 255, 255}
 	case Stance_Grind:
 		stance_label = "DARKSLIDE RAIL" if s.darkslide else "GRIND 50-50"
-		stance_col = rl.Color{255, 130, 60, 255} if s.darkslide else rl.Color{255, 220, 80, 255}
+		stance_col   = rl.Color { 255, 130, 60, 255 } if s.darkslide else rl.Color { 255, 220, 80, 255 }
 	case Stance_Powerslide:
 		stance_label = "POWERSLIDE"
-		stance_col = rl.Color{140, 235, 255, 255}
+		stance_col   = rl.Color {140, 235, 255, 255}
 	case Stance_Darkslide:
 		stance_label = "DARKSLIDE"
-		stance_col = rl.Color{255, 130, 60, 255}
+		stance_col   = rl.Color {255, 130, 60, 255}
 	}
 
 	st := frame_format("{}", spd_kmh)
-	sc := rl.Color{0, 230, 255, 255} if mt_rider.boosting else (rl.Color{255, 220, 60, 255} if spd * 3.6 > 250.0 else rl.WHITE)
+	sc := rl.Color { 0, 230, 255, 255 } if mt_rider.boosting else (rl.Color { 255, 220, 60, 255 } if spd * 3.6 > 250.0 else rl.WHITE)
 	sw := measure_text_f(st, 80)
 	draw_text_shadow(st, 28, hh - 140, 80, sc)
 	draw_text_shadow("km/h", 28 + sw + 10, hh - 100, 30, rl.WHITE)
 
 	bw: i32 = 340
 	bx: i32 = 28
-	by := hh - 50
-	rl.DrawRectangle(bx - 3, by - 3, bw + 6, 24, rl.Color{0, 0, 0, 140})
-	mc := rl.Color{0, 190, 255, 255}
+	by     := hh - 50
+	rl.DrawRectangle(bx - 3, by - 3, bw + 6, 24, rl.Color {0, 0, 0, 140})
+	mc := rl.Color {0, 190, 255, 255}
 	if mt_rider.meter >= 0.999 {
-		mc = rl.Color{0, 255, 255, 255} if (int(rl.GetTime() * 8.0) % 2) != 0 else rl.WHITE
+		mc = rl.Color { 0, 255, 255, 255 } if (int(rl.GetTime() * 8.0) % 2) != 0 else rl.WHITE
 	}
 	rl.DrawRectangle(bx, by, i32(f32(bw) * mt_rider.meter), 18, mc)
-	for i in i32(1) ..< 4 do rl.DrawRectangle(bx + bw * i / 4 - 1, by, 2, 18, rl.Color{0, 0, 0, 120})
+
+	for i in i32(1)..<4 do rl.DrawRectangle(bx + bw * i / 4 - 1, by, 2, 18, rl.Color { 0, 0, 0, 120 })
+
 	draw_text_shadow("BOOST [MAJ]", bx, by - 22, 18, rl.WHITE)
 	if len(stance_label) > 0 {
 		draw_text_shadow(stance_label, bx + bw - measure_text_f(stance_label, 18), by - 22, 18, stance_col)
@@ -1508,11 +1548,11 @@ draw_mountain_hud :: proc() {
 	// Clean active mid-air trick combo readout (matching Track HUD)
 	if mt_rider.p.air && mt_rider.p.unit_count > 0 {
 		cn_buf: [160]u8
-		cn := combo_name(&mt_rider.p, cn_buf[:])
+		cn     := combo_name(&mt_rider.p, cn_buf[:])
 		sc_val := combo_score(&mt_rider.p)
 		if len(cn) > 0 {
-			draw_text_center_shadow(cn, w / 2, 36, 28, rl.Color{255, 165, 255, 255})
-			draw_text_center_shadow(frame_format("{} pts", int(sc_val)), w / 2, 68, 18, rl.Color{230, 235, 255, 225})
+			draw_text_center_shadow(cn, w / 2, 36, 28, rl.Color {255, 165, 255, 255})
+			draw_text_center_shadow(frame_format("{} pts", int(sc_val)), w / 2, 68, 18, rl.Color {230, 235, 255, 225})
 		}
 	}
 
@@ -1520,15 +1560,15 @@ draw_mountain_hud :: proc() {
 	if mt_rider.p.air && mt_rider.p.air_time > 0.25 {
 		tl, ok := predict_mountain_landing(&mt_rider)
 		if ok {
-			c := rl.Vector2{f32(w) - 130.0, f32(hh) - 160.0}
+			c   := rl.Vector2 {f32(w) - 130.0, f32(hh) - 160.0}
 			rad := f32(72.0)
-			rl.DrawCircleV(c, rad + 8.0, rl.Color{0, 0, 0, 115})
+			rl.DrawCircleV(c, rad + 8.0, rl.Color {0, 0, 0, 115})
 			err := landing_error(mt_rider.pitch, 0.0, tl)
-			bc := landing_color(err)
-			rl.DrawLineEx(rl.Vector2{c.x - math.cos(tl) * rad, c.y - math.sin(tl) * rad},
-				rl.Vector2{c.x + math.cos(tl) * rad, c.y + math.sin(tl) * rad}, 4.0, rl.Color{255, 255, 255, 200})
-			b0 := rl.Vector2{c.x - math.cos(mt_rider.pitch) * rad * 0.75, c.y + math.sin(mt_rider.pitch) * rad * 0.75}
-			b1 := rl.Vector2{c.x + math.cos(mt_rider.pitch) * rad * 0.75, c.y - math.sin(mt_rider.pitch) * rad * 0.75}
+			bc  := landing_color(err)
+			rl.DrawLineEx(rl.Vector2 {c.x - math.cos(tl) * rad, c.y - math.sin(tl) * rad},
+				rl.Vector2 {c.x + math.cos(tl) * rad, c.y + math.sin(tl) * rad}, 4.0, rl.Color {255, 255, 255, 200})
+			b0 := rl.Vector2 {c.x - math.cos(mt_rider.pitch) * rad * 0.75, c.y + math.sin(mt_rider.pitch) * rad * 0.75}
+			b1 := rl.Vector2 {c.x + math.cos(mt_rider.pitch) * rad * 0.75, c.y - math.sin(mt_rider.pitch) * rad * 0.75}
 			rl.DrawLineEx(b0, b1, 8.0, bc)
 			rl.DrawCircleV(b1, 6.0, bc)
 			draw_text_center_shadow("ATTERRISSAGE", i32(c.x), i32(c.y + rad + 12.0), 15, rl.WHITE)
@@ -1537,9 +1577,9 @@ draw_mountain_hud :: proc() {
 	}
 
 	// Bottom-right subtle plain controls line
-	bar := "1-4 zones  |  Ctrl powerslide  |  E darkslide  |  Espace ollie  |  Z/S air  |  R sommet"
+	bar    := "1-4 zones  |  Ctrl powerslide  |  E darkslide  |  Espace ollie  |  Z/S air  |  R sommet"
 	bw_bar := measure_text_f(bar, 15)
-	draw_text_shadow(bar, w - bw_bar - 22, hh - 28, 15, rl.Color{235, 240, 250, 210})
+	draw_text_shadow(bar, w - bw_bar - 22, hh - 28, 15, rl.Color {235, 240, 250, 210})
 
 	draw_popups()
 }

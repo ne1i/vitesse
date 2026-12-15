@@ -7,80 +7,80 @@
 #import "std:os"
 rl :: #import "../raylib"
 
-MAX_SAMPLES        :: 6000
-MAX_OBJECTS        :: 1024
-MAX_TREES          :: 6000
-MAX_LIPS           :: 32
-MAX_RESPAWNS       :: 64
-GHOST_HZ           :: 30
-MAX_GHOST_FRAMES   :: GHOST_HZ * 600
-GRAVITY            :: f32(20.0)
+MAX_SAMPLES :: 6000
+MAX_OBJECTS :: 1024
+MAX_TREES :: 6000
+MAX_LIPS :: 32
+MAX_RESPAWNS :: 64
+GHOST_HZ :: 30
+MAX_GHOST_FRAMES :: GHOST_HZ * 600
+GRAVITY :: f32(20.0)
 // Unified snowboarding physics constants shared by Track mode (player.fm) and Open World (mountain.fm).
-PHYS_DRAG_NORMAL   :: f32(0.0016)
-PHYS_DRAG_TUCK     :: f32(0.0009)
+PHYS_DRAG_NORMAL :: f32(0.0016)
+PHYS_DRAG_TUCK :: f32(0.0009)
 PHYS_BASE_FRICTION :: f32(0.5)
-PHYS_TURN_SCRUB    :: f32(0.042)
-PHYS_DRIFT_BRAKE   :: f32(0.08)
-PHYS_BOOST_ACCEL   :: f32(30.0)
-PHYS_OLLIE_VY      :: f32(7.5)
-PHYS_TURN_LOW      :: f32(1.9)
-PHYS_TURN_HIGH     :: f32(1.15)
-PHYS_DRIFT_TURN    :: f32(1.7)
-PHYS_TUCK_TURN     :: f32(0.65)
-PHYS_DARK_TURN     :: f32(0.68)
-PHYS_AIR_TURN      :: f32(0.8)
-PHYS_AIR_PITCH     :: f32(1.9)
-PHYS_AIR_GRAV_UP   :: f32(1.7)
+PHYS_TURN_SCRUB :: f32(0.042)
+PHYS_DRIFT_BRAKE :: f32(0.08)
+PHYS_BOOST_ACCEL :: f32(30.0)
+PHYS_OLLIE_VY :: f32(7.5)
+PHYS_TURN_LOW :: f32(1.9)
+PHYS_TURN_HIGH :: f32(1.15)
+PHYS_DRIFT_TURN :: f32(1.7)
+PHYS_TUCK_TURN :: f32(0.65)
+PHYS_DARK_TURN :: f32(0.68)
+PHYS_AIR_TURN :: f32(0.8)
+PHYS_AIR_PITCH :: f32(1.9)
+PHYS_AIR_GRAV_UP :: f32(1.7)
 PHYS_AIR_GRAV_DOWN :: f32(0.85)
-DEG_TO_RAD         :: f32(math.PI / 180.0)
-TRACK_COUNT        :: 9
-TRAINING_TRACK     :: TRACK_COUNT
-MENU_TRACK_COUNT   :: TRACK_COUNT + 1
-CUSTOM_TRACK       :: MENU_TRACK_COUNT
-STOP_MOTION_FPS    :: f32(10.0)
-CHECKPOINT_COUNT   :: 3
-OFF_TRACK_WIDTH    :: f32(6.0)
-BANK_HEIGHT        :: f32(2.0)
-NO_GROUND          :: f32(-1.0e9)
-CANYON_DEPTH       :: f32(70.0)
-MAX_POPUPS         :: 6
-MAX_PARTICLES      :: 600
-SNOW_COUNT         :: 500
-SPEED_LINE_COUNT   :: 90
-MAX_TRICK_UNITS    :: 8
+DEG_TO_RAD :: f32(math.PI / 180.0)
+TRACK_COUNT :: 9
+TRAINING_TRACK :: TRACK_COUNT
+MENU_TRACK_COUNT :: TRACK_COUNT + 1
+CUSTOM_TRACK :: MENU_TRACK_COUNT
+STOP_MOTION_FPS :: f32(10.0)
+CHECKPOINT_COUNT :: 3
+OFF_TRACK_WIDTH :: f32(6.0)
+BANK_HEIGHT :: f32(2.0)
+NO_GROUND :: f32(-1.0e9)
+CANYON_DEPTH :: f32(70.0)
+MAX_POPUPS :: 6
+MAX_PARTICLES :: 600
+SNOW_COUNT :: 500
+SPEED_LINE_COUNT :: 90
+MAX_TRICK_UNITS :: 8
 
-LEVEL_MAX_PIECES   :: 256
-LEVEL_MAX_OBJECTS  :: 512
-LEVEL_NAME_MAX     :: 48
-LEVEL_TEXT_MAX     :: 65536
+LEVEL_MAX_PIECES :: 256
+LEVEL_MAX_OBJECTS :: 512
+LEVEL_NAME_MAX :: 48
+LEVEL_TEXT_MAX :: 65536
 LEVEL_START_LENGTH :: 40
-LEVEL_END_LENGTH   :: 60 + 300
-LEVEL_MAX_LENGTH   :: MAX_SAMPLES - 1 - LEVEL_START_LENGTH - LEVEL_END_LENGTH
-LEVEL_MAX_LIPS     :: 32
+LEVEL_END_LENGTH :: 60 + 300
+LEVEL_MAX_LENGTH :: MAX_SAMPLES - 1 - LEVEL_START_LENGTH - LEVEL_END_LENGTH
+LEVEL_MAX_LIPS :: 32
 LEVEL_MAX_RESPAWNS :: 64
-LEVEL_OBJECT_STEP  :: f32(0.1)
-LEVEL_MAX_LATERAL  :: f32(20.0)
-LEVEL_ROCK_MIN_R   :: f32(0.3)
-LEVEL_ROCK_MAX_R   :: f32(3.0)
+LEVEL_OBJECT_STEP :: f32(0.1)
+LEVEL_MAX_LATERAL :: f32(20.0)
+LEVEL_ROCK_MIN_R :: f32(0.3)
+LEVEL_ROCK_MAX_R :: f32(3.0)
 
-REPLAY_HZ               :: 30
-REPLAY_MAX_FRAMES       :: REPLAY_HZ * 600
-REPLAY_MAX_EVENTS       :: 2048
-REPLAY_RECENT_KEEP      :: 10
-REPLAY_VERSION          :: 4
+REPLAY_HZ :: 30
+REPLAY_MAX_FRAMES :: REPLAY_HZ * 600
+REPLAY_MAX_EVENTS :: 2048
+REPLAY_RECENT_KEEP :: 10
+REPLAY_VERSION :: 4
 REPLAY_VERSION_OFFICIAL :: 3
-REPLAY_FLAG_CUSTOM      :: u8(4)
-REPLAY_FRAME_BYTES_V2   :: 28
-REPLAY_FRAME_BYTES      :: 33
-MAX_REPLAY_ITEMS        :: 300
-MAX_LEVEL_ITEMS         :: 300
+REPLAY_FLAG_CUSTOM :: u8(4)
+REPLAY_FRAME_BYTES_V2 :: 28
+REPLAY_FRAME_BYTES :: 33
+MAX_REPLAY_ITEMS :: 300
+MAX_LEVEL_ITEMS :: 300
 EDITOR_HISTORY_CAPACITY :: 256
 
 LAND_PERFECT :: f32(8.0)
-LAND_GOOD    :: f32(16.0)
-LAND_MEH     :: f32(28.0)
-SPIN_DUR     :: f32(0.28)
-FLIP_DUR     :: f32(0.45)
+LAND_GOOD :: f32(16.0)
+LAND_MEH :: f32(28.0)
+SPIN_DUR :: f32(0.28)
+FLIP_DUR :: f32(0.45)
 
 Ground_Kind :: enum u8 {
 	Ground   = 0,
@@ -297,26 +297,26 @@ Theme :: struct {
 }
 
 Track :: struct {
-	name:           string,
-	samples:        [MAX_SAMPLES]Sample,
-	sample_count:   int,
-	objects:        [MAX_OBJECTS]Track_Object,
-	object_count:   int,
-	trees:          [MAX_TREES]Decor_Item,
-	tree_count:     int,
-	start_s:        f32,
-	finish_s:       f32,
-	checkpoints:    [CHECKPOINT_COUNT]f32,
-	cage:           bool,
-	lip_positions:  [MAX_LIPS]f32,
-	lip_count:      int,
-	theme:          Theme_Kind,
-	floating:       bool,
-	respawn_s:      [MAX_RESPAWNS]f32,
-	respawn_v:      [MAX_RESPAWNS]f32,
-	respawn_count:  int,
-	model:          rl.Model,
-	loaded:         bool,
+	name:         string,
+	samples:      [MAX_SAMPLES]Sample,
+	sample_count: int,
+	objects:      [MAX_OBJECTS]Track_Object,
+	object_count: int,
+	trees:        [MAX_TREES]Decor_Item,
+	tree_count:   int,
+	start_s:      f32,
+	finish_s:     f32,
+	checkpoints:  [CHECKPOINT_COUNT]f32,
+	cage:         bool,
+	lip_positions: [MAX_LIPS]f32,
+	lip_count:     int,
+	theme:         Theme_Kind,
+	floating:      bool,
+	respawn_s:     [MAX_RESPAWNS]f32,
+	respawn_v:     [MAX_RESPAWNS]f32,
+	respawn_count: int,
+	model:         rl.Model,
+	loaded:        bool,
 }
 
 Level_Piece :: struct {
@@ -389,38 +389,38 @@ Trick_Unit :: struct {
 }
 
 Player :: struct {
-	s:             f32,
-	prev_s:        f32,
-	x:             f32,
-	y:             f32,
-	v:             f32,
-	vh:            f32,
-	vy:            f32,
-	a:             f32,
-	pitch:         f32,
-	steer:         f32,
-	lean:          f32,
-	air:           bool,
-	air_time:      f32,
-	meter:         f32,
-	boosting:      bool,
-	tuck:          bool,
-	drift:          bool,
+	s:        f32,
+	prev_s:   f32,
+	x:        f32,
+	y:        f32,
+	v:        f32,
+	vh:       f32,
+	vy:       f32,
+	a:        f32,
+	pitch:    f32,
+	steer:    f32,
+	lean:     f32,
+	air:      bool,
+	air_time: f32,
+	meter:    f32,
+	boosting: bool,
+	tuck:     bool,
+	drift:    bool,
 	powerslide_k:   f32,
 	powerslide_dir: f32,
 	darkslide:      bool,
-	darkslide_k:   f32,
-	darkslide_t:   f32,
-	grinding:      bool,
-	grind_rail:    int,
-	grind_balance: f32,
-	grind_t:       f32,
-	stance:        Ride_Stance,
-	wobble:        f32,
-	z_lock:        bool,
-	dsdt:          f32,
-	off_track:     bool,
-	off_time:      f32,
+	darkslide_k:    f32,
+	darkslide_t:    f32,
+	grinding:       bool,
+	grind_rail:     int,
+	grind_balance:  f32,
+	grind_t:        f32,
+	stance:         Ride_Stance,
+	wobble:         f32,
+	z_lock:         bool,
+	dsdt:      f32,
+	off_track: bool,
+	off_time:  f32,
 	takeoff_pitch: f32,
 	pitch_hold:    f32,
 	drift_time:    f32,
@@ -445,17 +445,17 @@ Player :: struct {
 	unit_open:     bool,
 	trick_ease_in: bool,
 	trick_ease_out: bool,
-	trick_chain:   bool,
-	units:         [MAX_TRICK_UNITS]Trick_Unit,
-	unit_count:    int,
-	spin_base:     f32,
-	spin_vis:      f32,
-	flip_vis:      f32,
-	flip_diag:     bool,
-	grab_now:      int,
-	grab_vis:      int,
-	grab_blend:    f32,
-	crouch:        f32,
+	trick_chain:    bool,
+	units:      [MAX_TRICK_UNITS]Trick_Unit,
+	unit_count: int,
+	spin_base:  f32,
+	spin_vis:   f32,
+	flip_vis:   f32,
+	flip_diag:  bool,
+	grab_now:   int,
+	grab_vis:   int,
+	grab_blend: f32,
+	crouch:     f32,
 }
 
 Input :: struct {
@@ -482,12 +482,12 @@ Pose :: struct {
 	flip:       f32,
 	flip_diag:  bool,
 	squash:     f32,
-	t:          f32,
-	speed:      f32,
-	steer:      f32,
-	air_k:      f32,
-	tuck_k:      f32,
-	boost_k:        f32,
+	t:       f32,
+	speed:   f32,
+	steer:   f32,
+	air_k:   f32,
+	tuck_k:  f32,
+	boost_k: f32,
 	powerslide_k:   f32,
 	powerslide_dir: f32,
 	darkslide_k:    f32,
@@ -510,17 +510,17 @@ Ghost_Record :: struct {
 }
 
 Replay_Frame :: struct {
-	s:          f32,
-	x:          f32,
-	y:          f32,
-	a:          f32,
-	pitch:      f32,
-	lean:       f32,
-	spin:       f32,
-	flip:       f32,
-	speed:      f32,
-	meter:      f32,
-	crouch:     f32,
+	s:      f32,
+	x:      f32,
+	y:      f32,
+	a:      f32,
+	pitch:  f32,
+	lean:   f32,
+	spin:   f32,
+	flip:   f32,
+	speed:  f32,
+	meter:  f32,
+	crouch: f32,
 	grab_blend: f32,
 	steer:      f32,
 	grab:       u8,
@@ -532,23 +532,23 @@ Replay_Frame :: struct {
 }
 
 Replay_Event :: struct {
-	t:           f32,
-	color:       rl.Color,
-	text:        [48]u8,
+	t:     f32,
+	color: rl.Color,
+	text:  [48]u8,
 	text_length: int,
 }
 
 Replay_Header :: struct {
-	track:             int,
-	finished:          bool,
-	finish_time:       f32,
-	duration:          f32,
-	track_hash:        u32,
-	date:              i64,
-	frame_count:       int,
-	event_count:       int,
-	version:           int,
-	level_name:        [LEVEL_NAME_MAX]u8,
+	track:       int,
+	finished:    bool,
+	finish_time: f32,
+	duration:    f32,
+	track_hash:  u32,
+	date:        i64,
+	frame_count: int,
+	event_count: int,
+	version:     int,
+	level_name:  [LEVEL_NAME_MAX]u8,
 	level_name_length: int,
 }
 
@@ -587,7 +587,7 @@ ensure_core_initialized :: proc() {
 	frame_bytes, fa_err := memory.allocate_bytes(1024 * 1024, 16, alloc)
 	assert(fa_err == .None)
 	frame_arena_backing = frame_bytes
-	frame_arena = memory.arena_make(frame_arena_backing)
+	frame_arena         = memory.arena_make(frame_arena_backing)
 
 	core_initialized = true
 }
@@ -614,6 +614,6 @@ current_level_path_string :: proc "contextless" () -> string {
 set_current_level_path :: proc "contextless" (value: string) {
 	limit := len(value)
 	if limit > len(current_level_path) do limit = len(current_level_path)
-	if limit > 0 do _ = memory.bytes_copy(current_level_path[:limit], (transmute([]u8)value)[:limit])
+	if limit > 0 do _ = memory.bytes_copy(current_level_path[:limit], (transmute([]u8) value)[:limit])
 	current_level_path_length = limit
 }

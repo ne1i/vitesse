@@ -18,19 +18,19 @@
 #import "std:strings"
 #import "std:sys/windows"
 
-BUILD_TARGET    :: #config(TARGET, "game")
+BUILD_TARGET :: #config(TARGET, "game")
 ELF_INTERPRETER :: #config(ELF_INTERPRETER, "/lib64/ld-linux-x86-64.so.2")
-RAYLIB_LIB      :: #config(RAYLIB_LIB, "")
-OUTPUT_NAME     :: #config(OUTPUT_NAME, "")
+RAYLIB_LIB :: #config(RAYLIB_LIB, "")
+OUTPUT_NAME :: #config(OUTPUT_NAME, "")
 
 #run build()
 
 build :: proc() {
 	backing := compiler.bytes_new(1024 * 1024)
-	arena := memory.arena_make(backing)
+	arena   := memory.arena_make(backing)
 
 	source_root := "src/game"
-	entry_name := "main"
+	entry_name  := "main"
 	output_name := "vitesse"
 	#if target.OS == .Windows {
 		output_name = "vitesse.exe"
@@ -38,7 +38,7 @@ build :: proc() {
 
 	if BUILD_TARGET == "test" {
 		source_root = "tests"
-		entry_name = "main"
+		entry_name  = "main"
 		#if target.OS == .Windows {
 			output_name = "level_test.exe"
 		} else {
@@ -57,28 +57,32 @@ build :: proc() {
 		// Route every non-kernel32 foreign symbol in the workspace to raylib.dll
 		// so adding a binding in src/raylib/ never leaves an unresolved int3 stub.
 		foreign_total := compiler.foreign_count(workspace)
-		raylib_cap := foreign_total if foreign_total > 0 else 1
-		raylib_buf := compiler.bytes_new(raylib_cap * size_of(string))
-		raylib_names := ([^]string)(raw_data(raylib_buf))[:raylib_cap]
-		raylib_count := 0
-		for i in 0 ..< foreign_total {
+		raylib_cap    := foreign_total if foreign_total > 0 else 1
+		raylib_buf    := compiler.bytes_new(raylib_cap * size_of(string))
+		raylib_names  := ([^]string)(raw_data(raylib_buf))[:raylib_cap]
+		raylib_count  := 0
+
+		for i in 0..<foreign_total {
 			name := compiler.foreign_name(workspace, i)
 			if len(name) == 0 do continue
 			is_k32 := false
+
 			for k in kernel32_names {
 				if k == name {
 					is_k32 = true
 					break
 				}
 			}
+
 			if !is_k32 {
 				raylib_names[raylib_count] = name
 				raylib_count += 1
 			}
 		}
-		imports := [2]pe.Import_Library{
+
+		imports := [2]pe.Import_Library {
 			{library_name = "kernel32.dll", procedures = kernel32_names[:]},
-			{library_name = "raylib.dll",   procedures = raylib_names[:raylib_count]},
+			{library_name = "raylib.dll", procedures = raylib_names[:raylib_count]},
 		}
 		subsystem := pe.SUBSYSTEM_WINDOWS_GUI if BUILD_TARGET == "game" else pe.SUBSYSTEM_WINDOWS_CUI
 		assert(pe.write_windows(workspace, entry_name, subsystem, imports[:], nil, output_name))
@@ -86,8 +90,8 @@ build :: proc() {
 		rpath := "$ORIGIN"
 		if len(RAYLIB_LIB) > 0 {
 			builder := strings.builder_make(0, memory.arena_allocator(&arena))
-			_, w1 := strings.builder_write_string(&builder, "$ORIGIN:")
-			_, w2 := strings.builder_write_string(&builder, RAYLIB_LIB)
+			_, w1   := strings.builder_write_string(&builder, "$ORIGIN:")
+			_, w2   := strings.builder_write_string(&builder, RAYLIB_LIB)
 			assert(w1 == .None && w2 == .None)
 			rpath = strings.to_string(&builder)
 		}
@@ -95,10 +99,10 @@ build :: proc() {
 		if compiler.foreign_count(workspace) == 0 {
 			assert(elf.write(workspace, entry_name, output_name))
 		} else {
-			libraries := [1]elf.Import_Library{{
-				library_name = "libraylib.so",
-				procedures   = nil,
-			}}
+			libraries := [1]elf.Import_Library {{
+					library_name = "libraylib.so",
+					procedures   = nil,
+				}}
 			assert(elf.write_dynamic(workspace, entry_name, output_name, libraries[:], ELF_INTERPRETER, rpath))
 		}
 	}

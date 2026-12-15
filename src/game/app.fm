@@ -15,87 +15,87 @@ rl :: #import "../raylib"
 // Icon, fonts, and sculpted models live in the central .rodata manifest (assets.fm).
 
 FOG_VS :: "#version 330\n" +
-	"in vec3 vertexPosition; in vec3 vertexNormal; in vec2 vertexTexCoord; in vec4 vertexColor;\n" +
-	"uniform mat4 mvp; uniform mat4 matModel; uniform mat4 matNormal;\n" +
-	"out vec4 fragColor; out vec3 fragPos; out vec3 fragNorm;\n" +
-	"void main(){\n" +
-	"  fragColor=vertexColor;\n" +
-	"  fragPos=vec3(matModel*vec4(vertexPosition,1.0));\n" +
-	"  fragNorm=vec3(matNormal*vec4(vertexNormal,0.0));\n" +
-	"  gl_Position=mvp*vec4(vertexPosition,1.0);\n" +
-	"}\n"
+"in vec3 vertexPosition; in vec3 vertexNormal; in vec2 vertexTexCoord; in vec4 vertexColor;\n" +
+"uniform mat4 mvp; uniform mat4 matModel; uniform mat4 matNormal;\n" +
+"out vec4 fragColor; out vec3 fragPos; out vec3 fragNorm;\n" +
+"void main(){\n" +
+"  fragColor=vertexColor;\n" +
+"  fragPos=vec3(matModel*vec4(vertexPosition,1.0));\n" +
+"  fragNorm=vec3(matNormal*vec4(vertexNormal,0.0));\n" +
+"  gl_Position=mvp*vec4(vertexPosition,1.0);\n" +
+"}\n"
 
 FOG_FS :: "#version 330\n" +
-	"in vec4 fragColor; in vec3 fragPos; in vec3 fragNorm;\n" +
-	"uniform vec4 colDiffuse; uniform vec3 viewPos; uniform vec3 fogColor; uniform float fogDensity;\n" +
-	"out vec4 finalColor;\n" +
-	"float hash21(vec2 p){ p=fract(p*vec2(127.1,311.7)); p+=dot(p,p+34.23); return fract(p.x*p.y); }\n" +
-	"float vnoise(vec2 p){\n" +
-	"  vec2 i=floor(p); vec2 f=fract(p); f=f*f*(3.0-2.0*f);\n" +
-	"  return mix(mix(hash21(i),hash21(i+vec2(1,0)),f.x), mix(hash21(i+vec2(0,1)),hash21(i+vec2(1,1)),f.x), f.y);\n" +
-	"}\n" +
-	"// Aperiodic rotated 4-octave FBM (non-axis-aligned, zero grid repetition!)\n" +
-	"float fbm(vec2 p){\n" +
-	"  float v=0.0; float a=0.52;\n" +
-	"  mat2 rot=mat2(0.80, -0.60, 0.60, 0.80);\n" +
-	"  for(int k=0;k<4;k++){ v+=a*vnoise(p); p=rot*p*2.03 + vec2(17.3, 9.1); a*=0.48; }\n" +
-	"  return v;\n" +
-	"}\n" +
-	"float halftone(vec2 fc, float density){\n" +
-	"  vec2 r=mat2(0.866,-0.5,0.5,0.866)*(fc/5.2);\n" +
-	"  return smoothstep(density-0.12, density+0.12, length(fract(r)-0.5));\n" +
-	"}\n" +
-	"void main(){\n" +
-	"  vec4 base=fragColor*colDiffuse;\n" +
-	"  vec3 col=base.rgb;\n" +
-	"  vec3 V=normalize(viewPos-fragPos);\n" +
-	"  float d=length(fragPos-viewPos);\n" +
-	"  // Smooth interpolated analytical vertex normals eliminate blocky triangle facets!\n" +
-	"  vec3 N=(dot(fragNorm, fragNorm) > 0.04) ? normalize(fragNorm) : normalize(cross(dFdx(fragPos), dFdy(fragPos)));\n" +
-	"  if(dot(N,V)<0.0) N=-N;\n" +
-	"  vec3 sunDir=normalize(vec3(0.30, 0.58, 0.76));\n" +
-	"  float ndl=dot(N, sunDir);\n" +
-	"  // Domain-warped aperiodic FBM: organic wind-swept snowdrifts & rock veining with ZERO repeating stripes!\n" +
-	"  vec2 wp=fragPos.xz*0.022;\n" +
-	"  vec2 warp=vec2(fbm(wp + vec2(1.7, 9.2)), fbm(wp + vec2(8.3, 2.8)));\n" +
-	"  float drift=fbm(wp*1.6 + warp*2.1);\n" +
-	"  float fine=fbm(fragPos.xz*0.18 + warp*1.4);\n" +
-	"  float steep=smoothstep(0.86, 0.56, abs(N.y));\n" +
-	"  float rockVeins=fbm(vec2(fragPos.y*0.09, fragPos.x*0.03 + fragPos.z*0.03) + warp*1.8);\n" +
-	"  // Subtle organic tonal variation (smoothly attenuated at far distance so hills never shimmer)\n" +
-	"  float nearK=1.0 - smoothstep(140.0, 480.0, d);\n" +
-	"  float snowMod=0.91 + 0.13*drift + 0.05*(fine-0.5)*nearK;\n" +
-	"  float rockMod=0.80 + 0.28*rockVeins + 0.08*(fine-0.5)*nearK;\n" +
-	"  col*=mix(snowMod, rockMod, steep);\n" +
-	"  // Smooth Lethal League Blaze cel-shading: soft comic band ramps + tasteful distance-faded halftone!\n" +
-	"  float celMid=smoothstep(-0.08, 0.28, ndl);\n" +
-	"  float celHi=smoothstep(0.42, 0.74, ndl);\n" +
-	"  vec3 shadowTint=col*vec3(0.62, 0.60, 0.82);\n" +
-	"  vec3 midTint=col*vec3(0.95, 0.94, 0.99);\n" +
-	"  vec3 hiTint=col*vec3(1.06, 1.00, 0.93) + vec3(0.04, 0.022, 0.005);\n" +
-	"  float htFade=1.0 - smoothstep(90.0, 320.0, d);\n" +
-	"  float ht=mix(1.0, halftone(gl_FragCoord.xy, 0.30), htFade*0.55);\n" +
-	"  vec3 celShadow=mix(shadowTint*0.86, shadowTint, ht);\n" +
-	"  float termBand=smoothstep(-0.06, 0.14, ndl)*(1.0-smoothstep(0.14, 0.36, ndl));\n" +
-	"  vec3 lit=mix(celShadow, midTint, celMid);\n" +
-	"  lit=mix(lit, mix(shadowTint, midTint, ht), termBand*0.40*htFade);\n" +
-	"  lit=mix(lit, hiTint, celHi);\n" +
-	"  // Soft Fresnel rim: gentle golden sunset edge highlight + subtle ink depth on dark contours\n" +
-	"  float fres=1.0-clamp(dot(N,V), 0.0, 1.0);\n" +
-	"  float rimEdge=smoothstep(0.62, 0.88, fres);\n" +
-	"  lit=mix(lit, lit*0.62, rimEdge*(1.0-celMid)*0.45*nearK);\n" +
-	"  lit+=vec3(1.0, 0.66, 0.34)*rimEdge*celHi*0.24;\n" +
-	"  // Soft filmic highlight rolloff so sunlit snow NEVER clips to blown-out flat white!\n" +
-	"  lit=lit / (1.0 + max(lit - vec3(0.72), vec3(0.0)) * 0.55);\n" +
-	"  // Smooth sunset atmospheric depth + vertical gradient mist\n" +
-	"  float f=1.0-exp(-pow(d*fogDensity, 1.75));\n" +
-	"  float heightGrad=clamp((fragPos.y-viewPos.y+120.0)/360.0, 0.0, 1.0);\n" +
-	"  vec3 atmCol=mix(fogColor*vec3(0.86, 0.84, 1.04), fogColor*vec3(1.08, 0.96, 0.90), heightGrad);\n" +
-	"  vec3 outCol=mix(lit, atmCol, clamp(f, 0.0, 1.0));\n" +
-	"  float luma=dot(outCol, vec3(0.299, 0.587, 0.114));\n" +
-	"  outCol=mix(vec3(luma), outCol, 1.12);\n" +
-	"  finalColor=vec4(clamp(outCol, 0.0, 1.0), base.a);\n" +
-	"}\n"
+"in vec4 fragColor; in vec3 fragPos; in vec3 fragNorm;\n" +
+"uniform vec4 colDiffuse; uniform vec3 viewPos; uniform vec3 fogColor; uniform float fogDensity;\n" +
+"out vec4 finalColor;\n" +
+"float hash21(vec2 p){ p=fract(p*vec2(127.1,311.7)); p+=dot(p,p+34.23); return fract(p.x*p.y); }\n" +
+"float vnoise(vec2 p){\n" +
+"  vec2 i=floor(p); vec2 f=fract(p); f=f*f*(3.0-2.0*f);\n" +
+"  return mix(mix(hash21(i),hash21(i+vec2(1,0)),f.x), mix(hash21(i+vec2(0,1)),hash21(i+vec2(1,1)),f.x), f.y);\n" +
+"}\n" +
+"// Aperiodic rotated 4-octave FBM (non-axis-aligned, zero grid repetition!)\n" +
+"float fbm(vec2 p){\n" +
+"  float v=0.0; float a=0.52;\n" +
+"  mat2 rot=mat2(0.80, -0.60, 0.60, 0.80);\n" +
+"  for(int k=0;k<4;k++){ v+=a*vnoise(p); p=rot*p*2.03 + vec2(17.3, 9.1); a*=0.48; }\n" +
+"  return v;\n" +
+"}\n" +
+"float halftone(vec2 fc, float density){\n" +
+"  vec2 r=mat2(0.866,-0.5,0.5,0.866)*(fc/5.2);\n" +
+"  return smoothstep(density-0.12, density+0.12, length(fract(r)-0.5));\n" +
+"}\n" +
+"void main(){\n" +
+"  vec4 base=fragColor*colDiffuse;\n" +
+"  vec3 col=base.rgb;\n" +
+"  vec3 V=normalize(viewPos-fragPos);\n" +
+"  float d=length(fragPos-viewPos);\n" +
+"  // Smooth interpolated analytical vertex normals eliminate blocky triangle facets!\n" +
+"  vec3 N=(dot(fragNorm, fragNorm) > 0.04) ? normalize(fragNorm) : normalize(cross(dFdx(fragPos), dFdy(fragPos)));\n" +
+"  if(dot(N,V)<0.0) N=-N;\n" +
+"  vec3 sunDir=normalize(vec3(0.30, 0.58, 0.76));\n" +
+"  float ndl=dot(N, sunDir);\n" +
+"  // Domain-warped aperiodic FBM: organic wind-swept snowdrifts & rock veining with ZERO repeating stripes!\n" +
+"  vec2 wp=fragPos.xz*0.022;\n" +
+"  vec2 warp=vec2(fbm(wp + vec2(1.7, 9.2)), fbm(wp + vec2(8.3, 2.8)));\n" +
+"  float drift=fbm(wp*1.6 + warp*2.1);\n" +
+"  float fine=fbm(fragPos.xz*0.18 + warp*1.4);\n" +
+"  float steep=smoothstep(0.86, 0.56, abs(N.y));\n" +
+"  float rockVeins=fbm(vec2(fragPos.y*0.09, fragPos.x*0.03 + fragPos.z*0.03) + warp*1.8);\n" +
+"  // Subtle organic tonal variation (smoothly attenuated at far distance so hills never shimmer)\n" +
+"  float nearK=1.0 - smoothstep(140.0, 480.0, d);\n" +
+"  float snowMod=0.91 + 0.13*drift + 0.05*(fine-0.5)*nearK;\n" +
+"  float rockMod=0.80 + 0.28*rockVeins + 0.08*(fine-0.5)*nearK;\n" +
+"  col*=mix(snowMod, rockMod, steep);\n" +
+"  // Smooth Lethal League Blaze cel-shading: soft comic band ramps + tasteful distance-faded halftone!\n" +
+"  float celMid=smoothstep(-0.08, 0.28, ndl);\n" +
+"  float celHi=smoothstep(0.42, 0.74, ndl);\n" +
+"  vec3 shadowTint=col*vec3(0.62, 0.60, 0.82);\n" +
+"  vec3 midTint=col*vec3(0.95, 0.94, 0.99);\n" +
+"  vec3 hiTint=col*vec3(1.06, 1.00, 0.93) + vec3(0.04, 0.022, 0.005);\n" +
+"  float htFade=1.0 - smoothstep(90.0, 320.0, d);\n" +
+"  float ht=mix(1.0, halftone(gl_FragCoord.xy, 0.30), htFade*0.55);\n" +
+"  vec3 celShadow=mix(shadowTint*0.86, shadowTint, ht);\n" +
+"  float termBand=smoothstep(-0.06, 0.14, ndl)*(1.0-smoothstep(0.14, 0.36, ndl));\n" +
+"  vec3 lit=mix(celShadow, midTint, celMid);\n" +
+"  lit=mix(lit, mix(shadowTint, midTint, ht), termBand*0.40*htFade);\n" +
+"  lit=mix(lit, hiTint, celHi);\n" +
+"  // Soft Fresnel rim: gentle golden sunset edge highlight + subtle ink depth on dark contours\n" +
+"  float fres=1.0-clamp(dot(N,V), 0.0, 1.0);\n" +
+"  float rimEdge=smoothstep(0.62, 0.88, fres);\n" +
+"  lit=mix(lit, lit*0.62, rimEdge*(1.0-celMid)*0.45*nearK);\n" +
+"  lit+=vec3(1.0, 0.66, 0.34)*rimEdge*celHi*0.24;\n" +
+"  // Soft filmic highlight rolloff so sunlit snow NEVER clips to blown-out flat white!\n" +
+"  lit=lit / (1.0 + max(lit - vec3(0.72), vec3(0.0)) * 0.55);\n" +
+"  // Smooth sunset atmospheric depth + vertical gradient mist\n" +
+"  float f=1.0-exp(-pow(d*fogDensity, 1.75));\n" +
+"  float heightGrad=clamp((fragPos.y-viewPos.y+120.0)/360.0, 0.0, 1.0);\n" +
+"  vec3 atmCol=mix(fogColor*vec3(0.86, 0.84, 1.04), fogColor*vec3(1.08, 0.96, 0.90), heightGrad);\n" +
+"  vec3 outCol=mix(lit, atmCol, clamp(f, 0.0, 1.0));\n" +
+"  float luma=dot(outCol, vec3(0.299, 0.587, 0.114));\n" +
+"  outCol=mix(vec3(luma), outCol, 1.12);\n" +
+"  finalColor=vec4(clamp(outCol, 0.0, 1.0), base.a);\n" +
+"}\n"
 
 menu_flyover :: proc(dt: f32) {
 	if current_track != loaded_track {
@@ -105,7 +105,7 @@ menu_flyover :: proc(dt: f32) {
 	menu_s += dt * 45.0
 	if menu_s > track_state.finish_s do menu_s = 0.0
 	hw := half_width(menu_s)
-	game_camera = rl.Camera3D{
+	game_camera = rl.Camera3D {
 		position   = track_position_ground(menu_s, math.sin(menu_s * 0.01) * hw * 0.6, 7.0),
 		target     = track_position_ground(menu_s + 45.0, 0.0, 1.0),
 		up         = v3(0, 1, 0),
@@ -137,7 +137,7 @@ has_env :: proc(name: string) -> bool {
 // ---------------------------------------------------------------- Headless Capture Modes
 
 run_flyover_capture :: proc(fly_dir: string) {
-	current_track = parse_env_int("VITESSE_TRACK", 0)
+	current_track    = parse_env_int("VITESSE_TRACK", 0)
 	lv_file, has_lv := os.lookup_env("VITESSE_LEVEL")
 	if has_lv && len(lv_file) > 0 {
 		err_buf: [200]u8
@@ -157,12 +157,12 @@ run_flyover_capture :: proc(fly_dir: string) {
 			r_pipe, w_pipe, p_err := os.pipe()
 			if p_err == .None {
 				size_arg := frame_format("{}x{}", rl.GetRenderWidth(), rl.GetRenderHeight())
-				cmd := [23]string{
+				cmd := [23]string {
 					"ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba",
 					"-s", size_arg, "-r", "60", "-i", "-", "-c:v", "libx264", "-preset", "veryfast",
 					"-crf", "20", "-pix_fmt", "yuv420p", fly_dir,
 				}
-				ph, s_err := os.process_start(os.Process_Desc{command = cmd[:], stdin = r_pipe})
+				ph, s_err := os.process_start(os.Process_Desc {command = cmd[:], stdin = r_pipe})
 				_ = os.close(r_pipe)
 				if s_err == .None { ff_proc = ph; ff_write = w_pipe; ff_active = true }
 				else do _ = os.close(w_pipe)
@@ -171,15 +171,16 @@ run_flyover_capture :: proc(fly_dir: string) {
 	}
 	if !ff_active do _ = os.make_directory_all(fly_dir)
 
-	s := track_state.start_s
+	s     := track_state.start_s
 	f_idx := 0
 	last_piece := -2
+
 	for s < track_state.finish_s + 20.0 {
 		reset_frame_arena()
-		s += 120.0 / 60.0 if ff_active else f32(25.0)
+		s     += 120.0 / 60.0 if ff_active else f32(25.0)
 		f_idx += 1
-		sm := sample_at(s)
-		game_camera = rl.Camera3D{
+		sm    := sample_at(s)
+		game_camera = rl.Camera3D {
 			position   = track_position_ground(s, 0.0, 9.0),
 			target     = track_position_ground(s + 38.0, 0.0, 1.0),
 			up         = v3(0, 1, 0),
@@ -189,21 +190,21 @@ run_flyover_capture :: proc(fly_dir: string) {
 		rl.SetShaderValue(fog_shader, loc_view_pos, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
 		rl.SetShaderValue(rider_shader, loc_rider_view, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
 		rl.BeginDrawing()
-		rl.ClearBackground(rl.Color{132, 108, 168, 255} if screen_state == .Mountain else current_theme().fog)
+		rl.ClearBackground(rl.Color { 132, 108, 168, 255 } if screen_state == .Mountain else current_theme().fog)
 		if screen_state == .Mountain do draw_mountain_sky()
 		else do draw_sky()
 		rl.BeginMode3D(game_camera)
 		draw_world(s, nil, false, false, 0.0)
 		rl.EndMode3D()
 		draw_text_shadow(frame_format("{}  s={:.0} m  pente={:.1} deg  larg={:.0} m",
-			current_track_name(), s, sm.theta / DEG_TO_RAD, sm.w), 16, 14, 24, rl.WHITE)
+				current_track_name(), s, sm.theta / DEG_TO_RAD, sm.w), 16, 14, 24, rl.WHITE)
 		if current_track == CUSTOM_TRACK {
 			pi := level_piece_at(current_level, s)
 			if pi >= 0 {
 				p := &current_level.pieces[pi]
 				draw_text_shadow(frame_format("piece #{} {} ({:.0} {:.0} {:.0} {:.0})",
-					pi + 1, PIECE_INFOS[p.kind].name, p.params[0], p.params[1], p.params[2], p.params[3]),
-					16, 44, 20, rl.Color{255, 220, 120, 255})
+						pi + 1, PIECE_INFOS[p.kind].name, p.params[0], p.params[1], p.params[2], p.params[3]),
+					16, 44, 20, rl.Color {255, 220, 120, 255})
 			}
 			if !ff_active && pi != last_piece {
 				last_piece = pi
@@ -215,26 +216,27 @@ run_flyover_capture :: proc(fly_dir: string) {
 		if ff_active {
 			rl.rlDrawRenderBatchActive()
 			rw, rh := rl.GetRenderWidth(), rl.GetRenderHeight()
-			px := rl.rlReadScreenPixels(rw, rh)
+			px     := rl.rlReadScreenPixels(rw, rh)
 			if px != nil {
-				raw := transmute([^]u8)px
+				raw := transmute([^]u8) px
 				_, _ = os.write(ff_write, raw[:int(rw) * int(rh) * 4])
 				rl.MemFree(rawptr(px))
 			}
 		}
 		rl.EndDrawing()
 	}
+
 	if ff_active {
-		_ = os.close(ff_write)
+		_    = os.close(ff_write)
 		_, _ = os.process_wait(&ff_proc)
-		_ = os.process_close(&ff_proc)
+		_    = os.process_close(&ff_proc)
 	}
 }
 
 run_rider_capture :: proc(rider_shot: string) {
 	rt := rl.LoadRenderTexture(720, 900)
 	Rider_View :: struct { name: string, pos: rl.Vector3, ty: f32, fov: f32, darkslide, powerslide: f32 }
-	views := [8]Rider_View{
+	views := [8]Rider_View {
 		{"face", {2.9, 1.3, 1.5}, 0.75, 39.6, 0.0, 0.0},
 		{"profil", {0.1, 1.0, 3.3}, 0.75, 39.6, 0.0, 0.0},
 		{"dos", {-2.2, 1.6, -2.6}, 0.75, 39.6, 0.0, 0.0},
@@ -247,15 +249,16 @@ run_rider_capture :: proc(rider_shot: string) {
 	set_rider_fog(v3(0.55, 0.65, 0.8), 0.0)
 	zero_fog := f32(0.0)
 	rl.SetShaderValue(fog_shader, loc_fog_density, &zero_fog, rl.SHADER_UNIFORM_FLOAT)
+
 	for v in views {
 		reset_frame_arena()
 		scarf_cloth_reset()
-		ps := Pose{crouch = 0.25, speed = 38.0, t = 0.5, darkslide_k = v.darkslide, powerslide_k = v.powerslide, powerslide_dir = 1.0}
-		c := rl.Camera3D{v.pos, v3(0, v.ty, 0), v3(0, 1, 0), v.fov, rl.CAMERA_PERSPECTIVE}
+		ps := Pose {crouch = 0.25, speed = 38.0, t = 0.5, darkslide_k = v.darkslide, powerslide_k = v.powerslide, powerslide_dir = 1.0}
+		c  := rl.Camera3D {v.pos, v3(0, v.ty, 0), v3(0, 1, 0), v.fov, rl.CAMERA_PERSPECTIVE}
 		rl.SetShaderValue(fog_shader, loc_view_pos, &c.position, rl.SHADER_UNIFORM_VEC3)
 		rl.SetShaderValue(rider_shader, loc_rider_view, &c.position, rl.SHADER_UNIFORM_VEC3)
 		rl.BeginTextureMode(rt)
-		rl.ClearBackground(rl.Color{140, 166, 204, 255})
+		rl.ClearBackground(rl.Color {140, 166, 204, 255})
 		rl.BeginMode3D(c)
 		rl.rlDisableBackfaceCulling()
 		draw_rider(v3(0, 0, 0), 0.0, 0.0, 0.0, ps, rl.WHITE)
@@ -276,7 +279,7 @@ run_menu_capture :: proc(menu_shot: string) {
 	rl.ClearBackground(current_theme().fog)
 	draw_sky()
 	rl.SetShaderValue(fog_shader, loc_view_pos, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
-		rl.SetShaderValue(rider_shader, loc_rider_view, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
+	rl.SetShaderValue(rider_shader, loc_rider_view, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
 	rl.BeginMode3D(game_camera)
 	draw_world(menu_s, &player_state, false, false, 0.0)
 	rl.EndMode3D()
@@ -300,12 +303,12 @@ run_demo_video_capture :: proc(out_mp4: string) {
 		r_pipe, w_pipe, p_err := os.pipe()
 		if p_err == .None {
 			size_arg := frame_format("{}x{}", rl.GetRenderWidth(), rl.GetRenderHeight())
-			cmd := [23]string{
+			cmd := [23]string {
 				"ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba",
 				"-s", size_arg, "-r", "60", "-i", "-", "-c:v", "libx264", "-preset", "fast",
 				"-crf", "19", "-pix_fmt", "yuv420p", out_mp4,
 			}
-			ph, s_err := os.process_start(os.Process_Desc{command = cmd[:], stdin = r_pipe})
+			ph, s_err := os.process_start(os.Process_Desc {command = cmd[:], stdin = r_pipe})
 			_ = os.close(r_pipe)
 			if s_err == .None { ff_proc = ph; ff_write = w_pipe; ff_active = true }
 			else do _ = os.close(w_pipe)
@@ -319,9 +322,9 @@ run_demo_video_capture :: proc(out_mp4: string) {
 	total_frames := parse_env_int("VITESSE_DEMO_FRAMES", 840) // 14 seconds at 60 fps
 	dt :: f32(1.0 / 60.0)
 	t_sim: f32 = 0.0
-	air_f := 0
+	air_f     := 0
 
-	for f in 0 ..< total_frames {
+	for f in 0..<total_frames {
 		reset_frame_arena()
 		t_sim += dt
 
@@ -330,19 +333,21 @@ run_demo_video_capture :: proc(out_mp4: string) {
 		// 2) Carve under giant Rock Arch inside Superpipe Canyon -> sideways POWERSLIDE snow spray!
 		// 3) Blast off Cliff Mega-Kicker #1 (z=252) -> fly STRAIGHT THROUGH all 3 ballistic hoops + 10 fps Backflip Grab!
 		// 4) Land flush on carved bowl -> hit Sky-Rail #2 (z=387..455) -> Festival Arch #2 -> Cliff Mega-Kicker #2!
-		z := mt_rider.pos.z
+		z        := mt_rider.pos.z
 		target_x := mt_park_trail_x(z + 22.0)
 		if z < 152.0 do target_x = 0.0
 
 		aim_dx := target_x - mt_rider.pos.x
 		aim_dz := f32(22.0)
 		want_h := math.Turns(math.atan2(f64(aim_dx), f64(aim_dz)) / math.TAU)
-		dh := f32(want_h - mt_rider.heading)
+		dh     := f32(want_h - mt_rider.heading)
+
 		for dh > 0.5 do dh -= 1.0
+
 		for dh < -0.5 do dh += 1.0
 
 		in_act: Input
-		in_act.left = dh > 0.008
+		in_act.left  = dh > 0.008
 		in_act.right = dh < -0.008
 
 		_, on_rail := mt_rider.stance.(Stance_Grind)
@@ -353,11 +358,11 @@ run_demo_video_capture :: proc(out_mp4: string) {
 		}
 		// Flip into DARKSLIDE RAIL midway down Sky-Rail #1 and Sky-Rail #2!
 		in_act.darkslide = on_rail && ((z > 104.0 && z < 150.0) || (z > 410.0 && z < 460.0))
-		in_act.boost = (z > 215.0 && z < 268.0) || (z > 530.0 && z < 588.0)
+		in_act.boost     = (z > 215.0 && z < 268.0) || (z > 530.0 && z < 588.0)
 
 		// Expressive 10 fps stop-motion tricks in mid-air while flying through the 3-hoop ballistic chains!
 		if mt_rider.p.air {
-			air_f += 1
+			air_f        += 1
 			in_act.grab_h = air_f > 18 && air_f < 65
 			in_act.grab_j = air_f > 28 && air_f < 70
 			in_act.l_pressed = air_f == 10
@@ -371,7 +376,7 @@ run_demo_video_capture :: proc(out_mp4: string) {
 		rl.SetShaderValue(fog_shader, loc_view_pos, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
 		rl.SetShaderValue(rider_shader, loc_rider_view, &game_camera.position, rl.SHADER_UNIFORM_VEC3)
 		rl.BeginDrawing()
-		rl.ClearBackground(rl.Color{132, 108, 168, 255})
+		rl.ClearBackground(rl.Color {132, 108, 168, 255})
 		draw_mountain_sky()
 		rl.BeginMode3D(game_camera)
 		draw_mountain_world(t_sim)
@@ -386,18 +391,19 @@ run_demo_video_capture :: proc(out_mp4: string) {
 		if ff_active {
 			rl.rlDrawRenderBatchActive()
 			rw, rh := rl.GetRenderWidth(), rl.GetRenderHeight()
-			px := rl.rlReadScreenPixels(rw, rh)
+			px     := rl.rlReadScreenPixels(rw, rh)
 			if px != nil {
-				raw := transmute([^]u8)px
+				raw := transmute([^]u8) px
 				_, _ = os.write(ff_write, raw[:int(rw) * int(rh) * 4])
 				rl.MemFree(rawptr(px))
 			}
 		}
 	}
+
 	if ff_active {
-		_ = os.close(ff_write)
+		_    = os.close(ff_write)
 		_, _ = os.process_wait(&ff_proc)
-		_ = os.process_close(&ff_proc)
+		_    = os.process_close(&ff_proc)
 	}
 }
 
@@ -407,8 +413,9 @@ handle_dropped_files :: proc() {
 	fl := rl.LoadDroppedFiles()
 	last_buf: [1200]u8
 	last_len := 0
-	nimp := 0
-	for i in 0 ..< int(fl.count) {
+	nimp     := 0
+
+	for i in 0..<int(fl.count) {
 		p := from_cstring(fl.paths[i])
 		if strings.has_suffix(p, ".vniv") {
 			levels_handle_drop(p)
@@ -420,6 +427,7 @@ handle_dropped_files :: proc() {
 			if ok { last_len = copy_into_buffer(last_buf[:], dest); nimp += 1 }
 		}
 	}
+
 	rl.UnloadDroppedFiles(fl)
 	if nimp > 0 {
 		last_str := transmute(string)(last_buf[:last_len])
@@ -439,15 +447,16 @@ step_run_frame :: proc(input: Input, dt: f32) {
 		countdown_timer -= dt
 		if countdown_timer <= 0.0 {
 			screen_state = .Run
-			add_popup("GO !", rl.Color{80, 255, 120, 255})
+			add_popup("GO !", rl.Color {80, 255, 120, 255})
 		}
 		update_camera(dt, true)
 	} else {
 		nsub := int(math.ceiling(pdt / (1.0 / 240.0)))
 		if nsub < 1 do nsub = 1
 		sd := pdt / f32(nsub)
-		for k in 0 ..< nsub {
-			pin := Input{} if screen_state == .Finish else input
+
+		for k in 0..<nsub {
+			pin := Input {} if screen_state == .Finish else input
 			if k > 0 { pin.up_pressed = false; pin.k_pressed = false; pin.l_pressed = false }
 			step_player(&player_state, pin, sd)
 			if rec_active { rep_time += sd; record_frames() }
@@ -455,60 +464,68 @@ step_run_frame :: proc(input: Input, dt: f32) {
 			if screen_state == .Run && training {
 				if player_state.s >= track_state.finish_s {
 					dy := player_state.y - track_height(player_state.s)
-					player_state.s = track_state.start_s + (player_state.s - track_state.finish_s)
+					player_state.s      = track_state.start_s + (player_state.s - track_state.finish_s)
 					player_state.prev_s = player_state.s
-					player_state.y = track_height(player_state.s) + dy
-					for i in 0 ..< track_state.object_count {
-						track_state.objects[i].used = false
+					player_state.y      = track_height(player_state.s) + dy
+
+					for i in 0..<track_state.object_count {
+						track_state.objects[i].used   = false
 						track_state.objects[i].passed = false
 					}
-					for i in 0 ..< MAX_PARTICLES do particles[i].life = 0.0
+
+					for i in 0..<MAX_PARTICLES do particles[i].life = 0.0
+
 					reset_snow()
 				}
 			} else if screen_state == .Run {
-				run_time += sd
+				run_time  += sd
 				ghost_time = run_time
+
 				for ghost_rec_count < MAX_GHOST_FRAMES && run_time >= f32(ghost_rec_count) / f32(GHOST_HZ) {
-					ghost_rec_frames[ghost_rec_count] = Ghost_Frame{
+					ghost_rec_frames[ghost_rec_count] = Ghost_Frame {
 						s = player_state.s, x = player_state.x, y = player_state.y, a = player_state.a, pitch = player_state.pitch,
 					}
 					ghost_rec_count += 1
 				}
+
 				if checkpoint_index < CHECKPOINT_COUNT && player_state.s >= track_state.checkpoints[checkpoint_index] {
 					current_splits[checkpoint_index] = run_time
 					if ghost_best.has_data {
-						split_delta = run_time - ghost_best.splits[checkpoint_index]
+						split_delta      = run_time - ghost_best.splits[checkpoint_index]
 						split_show_timer = 3.0
 					}
 					checkpoint_index += 1
 				}
 				if player_state.s >= track_state.finish_s {
-					finish_time = run_time - (player_state.s - track_state.finish_s) / fmax_f32(5.0, player_state.dsdt)
-					screen_state = .Finish
-					rec_finished = true
+					finish_time     = run_time - (player_state.s - track_state.finish_s) / fmax_f32(5.0, player_state.dsdt)
+					screen_state    = .Finish
+					rec_finished    = true
 					rec_finish_time = rep_time - (run_time - finish_time)
-					previous_best = ghost_best.best if ghost_best.has_data else -1.0
+					previous_best   = ghost_best.best if ghost_best.has_data else -1.0
 					if !editor_testing && (!ghost_best.has_data || finish_time < ghost_best.best) {
-						is_new_record = true
+						is_new_record       = true
 						ghost_best.has_data = true
-						ghost_best.best = finish_time
-						ghost_best.splits = current_splits
+						ghost_best.best     = finish_time
+						ghost_best.splits   = current_splits
 						ghost_best.frame_count = ghost_rec_count
-						for gi in 0 ..< ghost_rec_count do ghost_best.frames[gi] = ghost_rec_frames[gi]
+
+						for gi in 0..<ghost_rec_count do ghost_best.frames[gi] = ghost_rec_frames[gi]
+
 						write_save(current_track)
 					}
-					add_popup("NOUVEAU RECORD !" if is_new_record else "ARRIVEE", rl.Color{255, 220, 60, 255} if is_new_record else rl.WHITE)
+					add_popup("NOUVEAU RECORD !" if is_new_record else "ARRIVEE", rl.Color { 255, 220, 60, 255 } if is_new_record else rl.WHITE)
 				}
 			} else {
-				ghost_time += sd
-				player_state.v *= 1.0 - 1.2 * sd
+				ghost_time      += sd
+				player_state.v  *= 1.0 - 1.2 * sd
 				player_state.vh *= 1.0 - 1.2 * sd
 			}
 		}
+
 		update_camera(dt, false)
 	}
 	update_effects(pdt, screen_state != .Count)
-	spd := player_speed(&player_state)
+	spd   := player_speed(&player_state)
 	w_vol := clamp_f32(math.pow(clamp_f32((spd - 5.0) / 110.0, 0.0, 1.0), f32(1.3)) * 0.55 + (f32(0.12) if player_state.boosting else f32(0.0)), 0.0, 0.8)
 	set_wind_audio(w_vol, 0.015 + 0.2 * clamp_f32(spd / 120.0, 0.0, 1.0))
 }
@@ -521,31 +538,33 @@ draw_finish_overlay :: proc(w, hh: i32) {
 	bw := measure_text_f(keys, 20) + 40
 	if bw < 600 do bw = 600
 	top: i32 = 34 if custom else 0
-	rl.DrawRectangle(w / 2 - bw / 2, hh / 2 - 110 - top, bw, 200 + top, rl.Color{0, 0, 0, 170})
+	rl.DrawRectangle(w / 2 - bw / 2, hh / 2 - 110 - top, bw, 200 + top, rl.Color {0, 0, 0, 170})
 	if custom {
 		nm := level_name_string(current_level)
 		if len(nm) == 0 do nm = "Niveau sans nom"
 		ns: i32 = 26
+
 		for ns > 12 && measure_text_f(nm, ns) > bw - 30 do ns -= 1
-		draw_text_center_shadow(nm, w / 2, hh / 2 - 110 - top + 12, ns, rl.Color{255, 200, 80, 255})
+
+		draw_text_center_shadow(nm, w / 2, hh / 2 - 110 - top + 12, ns, rl.Color {255, 200, 80, 255})
 	}
-	draw_text_center_shadow(format_time(finish_time), w / 2, hh / 2 - 90, 70, rl.Color{255, 220, 60, 255} if is_new_record else rl.WHITE)
+	draw_text_center_shadow(format_time(finish_time), w / 2, hh / 2 - 90, 70, rl.Color { 255, 220, 60, 255 } if is_new_record else rl.WHITE)
 	if editor_testing {
-		draw_text_center_shadow("TEST TERMINE (aucun record enregistre)", w / 2, hh / 2 - 10, 26, rl.Color{200, 220, 255, 255})
+		draw_text_center_shadow("TEST TERMINE (aucun record enregistre)", w / 2, hh / 2 - 10, 26, rl.Color {200, 220, 255, 255})
 	} else if is_new_record && previous_best > 0.0 {
-		draw_text_center_shadow(frame_format("{:+.3}  NOUVEAU RECORD", finish_time - previous_best), w / 2, hh / 2 - 10, 26, rl.Color{80, 255, 120, 255})
+		draw_text_center_shadow(frame_format("{:+.3}  NOUVEAU RECORD", finish_time - previous_best), w / 2, hh / 2 - 10, 26, rl.Color {80, 255, 120, 255})
 	} else if is_new_record {
-		draw_text_center_shadow("PREMIER TEMPS ENREGISTRE", w / 2, hh / 2 - 10, 26, rl.Color{80, 255, 120, 255})
+		draw_text_center_shadow("PREMIER TEMPS ENREGISTRE", w / 2, hh / 2 - 10, 26, rl.Color {80, 255, 120, 255})
 	} else {
-		draw_text_center_shadow(frame_format("{:+.3}  (record {})", finish_time - ghost_best.best, format_time(ghost_best.best)), w / 2, hh / 2 - 10, 26, rl.Color{255, 100, 100, 255})
+		draw_text_center_shadow(frame_format("{:+.3}  (record {})", finish_time - ghost_best.best, format_time(ghost_best.best)), w / 2, hh / 2 - 10, 26, rl.Color {255, 100, 100, 255})
 	}
-	draw_text_center_shadow(keys, w / 2, hh / 2 + 40, 20, rl.Color{220, 230, 255, 255})
+	draw_text_center_shadow(keys, w / 2, hh / 2 + 40, 20, rl.Color {220, 230, 255, 255})
 }
 
 // ---------------------------------------------------------------- Entry Point
 
 main :: proc() -> int {
-	push_context(allocator = os.heap_allocator()) {
+	push_context (allocator = os.heap_allocator()) {
 		return run_app()
 	}
 }
@@ -580,18 +599,18 @@ run_app :: proc() -> int {
 	}
 
 	icon_bytes := asset_bytes(.Icon_Png)
-	icon_img := rl.LoadImageFromMemory(".png", &icon_bytes[0], i32(len(icon_bytes)))
+	icon_img   := rl.LoadImageFromMemory(".png", &icon_bytes[0], i32(len(icon_bytes)))
 	if icon_img.data != nil {
 		rl.SetWindowIcon(icon_img)
 		rl.UnloadImage(icon_img)
 	}
 
-	fog_shader = rl.LoadShaderFromMemory(to_cstring(FOG_VS), to_cstring(FOG_FS))
-	loc_view_pos = rl.GetShaderLocation(fog_shader, "viewPos")
-	loc_fog_color = rl.GetShaderLocation(fog_shader, "fogColor")
+	fog_shader      = rl.LoadShaderFromMemory(to_cstring(FOG_VS), to_cstring(FOG_FS))
+	loc_view_pos    = rl.GetShaderLocation(fog_shader, "viewPos")
+	loc_fog_color   = rl.GetShaderLocation(fog_shader, "fogColor")
 	loc_fog_density = rl.GetShaderLocation(fog_shader, "fogDensity")
-	fog_den := f32(1.0 / 480.0)
-	fog_col := FOG_DEFAULT_COLOR
+	fog_den        := f32(1.0 / 480.0)
+	fog_col        := FOG_DEFAULT_COLOR
 	rl.SetShaderValue(fog_shader, loc_fog_color, &fog_col, rl.SHADER_UNIFORM_VEC3)
 	rl.SetShaderValue(fog_shader, loc_fog_density, &fog_den, rl.SHADER_UNIFORM_FLOAT)
 	load_particle_shader()
@@ -599,7 +618,8 @@ run_app :: proc() -> int {
 	load_world_models()
 	load_rider()
 
-	for i in 0 ..< SPEED_LINE_COUNT do speed_lines[i].radius = -1.0
+	for i in 0..<SPEED_LINE_COUNT do speed_lines[i].radius = -1.0
+
 	refresh_best_times()
 	load_track(0)
 	player_state.s = track_state.start_s
@@ -609,11 +629,11 @@ run_app :: proc() -> int {
 	// Headless debug capture modes
 	shot_dir, has_shot := os.lookup_env("VITESSE_SHOT", alloc)
 	defer if len(shot_dir) > 0 do memory.free(shot_dir, alloc)
-	frame_num := 0
+	frame_num   := 0
 	shot_frames := parse_env_int("VITESSE_SHOTFRAMES", 150 * 8)
-	video_mode := has_env("VITESSE_VIDEO")
+	video_mode  := has_env("VITESSE_VIDEO")
 	if has_shot {
-		current_track = parse_env_int("VITESSE_TRACK", 0)
+		current_track    = parse_env_int("VITESSE_TRACK", 0)
 		lv_file, has_lv := os.lookup_env("VITESSE_LEVEL", alloc)
 		if has_lv && len(lv_file) > 0 {
 			err_buf: [200]u8
@@ -675,11 +695,11 @@ run_app :: proc() -> int {
 		return 0
 	}
 
-	quit := false
+	quit       := false
 	air_frames := 0
-	nshot := 0
+	nshot      := 0
 	mouse_idle: f32 = 0.0
-	fall_fade: f32 = 0.0
+	fall_fade: f32  = 0.0
 
 	for !rl.WindowShouldClose() && !quit {
 		reset_frame_arena()
@@ -690,7 +710,7 @@ run_app :: proc() -> int {
 			stop_motion_enabled = !stop_motion_enabled
 			msg := "Stop-motion 12 i/s activé (F2)" if stop_motion_enabled else "Animation fluide activée (F2)"
 			set_status(msg)
-			add_popup(msg, rl.Color{255, 215, 90, 255})
+			add_popup(msg, rl.Color {255, 215, 90, 255})
 		}
 
 		md := rl.GetMouseDelta()
@@ -705,16 +725,16 @@ run_app :: proc() -> int {
 
 		input := read_input()
 		if has_shot {
-			dt = 1.0 / 60.0
+			dt         = 1.0 / 60.0
 			frame_num += 1
 			input.boost = ((frame_num / 120) % 4) == 3
-			input.down = !input.boost
-			err_s := clamp_f32(-player_state.x * 0.04, -0.3, 0.3) + sample_at(player_state.s + 20.0).k * 25.0 - player_state.a
+			input.down  = !input.boost
+			err_s      := clamp_f32(-player_state.x * 0.04, -0.3, 0.3) + sample_at(player_state.s + 20.0).k * 25.0 - player_state.a
 			input.right = err_s > 0.02
-			input.left = err_s < -0.02
+			input.left  = err_s < -0.02
 			if player_in_real_air(&player_state) {
-				air_frames += 1
-				input.grab_j = ((air_frames / 30) % 2) == 0
+				air_frames     += 1
+				input.grab_j    = ((air_frames / 30) % 2) == 0
 				input.k_pressed = (air_frames % 30) == 1
 				input.l_pressed = (air_frames % 60) == 15
 				if (air_frames % 9) == 0 && nshot < 24 {
@@ -739,7 +759,7 @@ run_app :: proc() -> int {
 			update_demos(dt)
 			if rl.IsKeyPressed(rl.KEY_ESCAPE) || rl.IsKeyPressed(rl.KEY_T) || rl.IsKeyPressed(rl.KEY_BACKSPACE) {
 				screen_state = .Menu
-				menu_time = 0.0
+				menu_time    = 0.0
 			}
 		case .Replays:
 			menu_flyover(dt)
@@ -771,12 +791,12 @@ run_app :: proc() -> int {
 			if updater_restart_requested do quit = true
 			if rl.IsKeyPressed(rl.KEY_TAB) {
 				refresh_replay_list()
-				replay_selected = 0
-				screen_state = .Replays
+				replay_selected     = 0
+				screen_state        = .Replays
 				replay_browser_time = 0.0
 			} else if rl.IsKeyPressed(rl.KEY_T) {
 				screen_state = .Tricks
-				tricks_time = 0.0
+				tricks_time  = 0.0
 			} else if rl.IsKeyPressed(rl.KEY_N) {
 				levels_open()
 			} else if rl.IsKeyPressed(rl.KEY_M) {
@@ -818,21 +838,21 @@ run_app :: proc() -> int {
 			rl.EndDrawing()
 			continue
 		}
-		rl.ClearBackground(rl.Color{132, 108, 168, 255} if screen_state == .Mountain else current_theme().fog)
+		rl.ClearBackground(rl.Color { 132, 108, 168, 255 } if screen_state == .Mountain else current_theme().fog)
 		if screen_state == .Mountain do draw_mountain_sky()
 		else do draw_sky()
 		rl.BeginMode3D(game_camera)
 		if screen_state == .Mountain {
 			draw_mountain_world(f32(rl.GetTime()))
 		} else {
-			in_game_3d := screen_state == .Count || screen_state == .Run || screen_state == .Finish
+			in_game_3d  := screen_state == .Count || screen_state == .Run || screen_state == .Finish
 			with_player := in_game_3d || screen_state == .View
 			draw_world(player_state.s if with_player else menu_s, &player_state if with_player else nil, with_player, in_game_3d && screen_state != .Count && current_track != TRAINING_TRACK, ghost_time)
 		}
 		rl.EndMode3D()
 		in_game := screen_state == .Count || screen_state == .Run || screen_state == .Finish
 
-		w, hh := rl.GetScreenWidth(), rl.GetScreenHeight()
+		w, hh    := rl.GetScreenWidth(), rl.GetScreenHeight()
 		fall_fade = clamp_f32(player_state.fall_t / 0.9, 0.0, 1.0) if player_state.fall_t > 0.0 else fmax_f32(0.0, fall_fade - dt * 3.0)
 		if fall_fade > 0.0 && (in_game || screen_state == .View) {
 			rl.DrawRectangle(0, 0, w, hh, rl.Fade(current_theme().abyss, fall_fade * 0.9))
@@ -848,12 +868,12 @@ run_app :: proc() -> int {
 				draw_finish_overlay(w, hh)
 			}
 			draw_status()
-		case .View:    draw_speed_fx(dt, player_state.v, player_state.boosting); draw_viewer_hud()
+		case .View: draw_speed_fx(dt, player_state.v, player_state.boosting); draw_viewer_hud()
 		case .Replays: draw_replay_browser()
-		case .Tricks:  draw_tricks_screen()
-		case .Levels:   levels_draw()
+		case .Tricks: draw_tricks_screen()
+		case .Levels: levels_draw()
 		case .Mountain: draw_speed_fx(dt, f32(math.sqrt(f64(mt_rider.vel.x * mt_rider.vel.x + mt_rider.vel.z * mt_rider.vel.z))), mt_rider.boosting); draw_mountain_hud(); draw_status()
-		case .Menu:     draw_menu(); draw_updater(); draw_status()
+		case .Menu: draw_menu(); draw_updater(); draw_status()
 		case .Editor:
 		}
 		rl.DrawFPS(w - 90, 10)
